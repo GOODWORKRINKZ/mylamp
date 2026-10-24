@@ -70,45 +70,49 @@ inline uint8_t lerpChannel(uint8_t from, uint8_t to, int alpha256) {
   return static_cast<uint8_t>(from + ((static_cast<int>(to) - static_cast<int>(from)) * alpha256) / 256);
 }
 
+inline int floatToAlpha256(float alpha) {
+  return static_cast<int>(clampFloat(alpha, 0.0f, 1.0f) * 256.0f + 0.5f);
+}
+
 inline int32_t wrapX(int32_t x) {
   x %= kCanvasWidthInt;
   return x < 0 ? x + kCanvasWidthInt : x;
 }
 
 // Paints one canvas cell given DSL coordinates (x around the cylinder, y along its height).
+// `alpha256` is the layer opacity in 0..256.
 inline void paintCell(lamp::FrameBuffer& frameBuffer, int32_t dslX, int32_t dslY, lamp::Rgb source,
-                      float alpha, BlendMode blendMode) {
-  if (dslY < 0 || dslY >= kCanvasHeightInt || alpha <= 0.0f) {
+                      int alpha256, BlendMode blendMode) {
+  if (dslY < 0 || dslY >= kCanvasHeightInt || alpha256 <= 0) {
     return;
   }
   const int16_t physX = static_cast<int16_t>(dslY);
   const int16_t physY = static_cast<int16_t>(wrapX(dslX));
   const lamp::Rgb destination = frameBuffer.getPixel(physX, physY);
   lamp::Rgb result = blendColors(blendMode, destination, source);
-  if (alpha < 1.0f) {
-    const int alpha256 = static_cast<int>(alpha * 256.0f + 0.5f);
+  if (alpha256 < 256) {
     result = lamp::Rgb{lerpChannel(destination.r, result.r, alpha256), lerpChannel(destination.g, result.g, alpha256),
                        lerpChannel(destination.b, result.b, alpha256)};
   }
   frameBuffer.setPixel(physX, physY, result);
 }
 
-inline void setPixelContext(PixelContext& context, int32_t wrappedX, int32_t dslY) {
-  context.x = static_cast<float>(wrappedX);
-  context.y = static_cast<float>(dslY);
-  context.nx = static_cast<float>(wrappedX) / kCanvasWidth;
-  context.ny = static_cast<float>(dslY) / (kCanvasHeight - 1.0f);
+inline void setPixelContext(FixedPixelContext& context, int32_t wrappedX, int32_t dslY) {
+  context.x = fixedFromInt(wrappedX);
+  context.y = fixedFromInt(dslY);
+  context.nx = context.x / kCanvasWidthInt;  // exact: 32 is a power of two
+  context.ny = (context.y + (kCanvasHeightInt - 1) / 2) / (kCanvasHeightInt - 1);
 }
 
 inline float valueAt(const std::vector<float>& values, int16_t index, float fallback) {
   return index < 0 ? fallback : values[static_cast<size_t>(index)];
 }
 
-// Per-layer shading state: evaluates the nodes that depend on the shaded pixel.
+// Per-layer shading state: evaluates, in fixed point, the nodes that depend on the shaded pixel.
 class LayerShader {
  public:
-  LayerShader(const CompiledProgram& program, const CompiledLayer& layer, float* values,
-              PixelContext& context, std::vector<float>& xCache, std::vector<float>& yCache,
+  LayerShader(const CompiledProgram& program, const CompiledLayer& layer, Fixed* values,
+              FixedPixelContext& context, std::vector<Fixed>& xCache, std::vector<Fixed>& yCache,
               size_t shadedPixels)
       : program_(program), layer_(layer), values_(values), context_(context), xCache_(xCache), yCache_(yCache) {
     useCache_ = shadedPixels >= kAxisCacheThreshold && (!layer.xNodes.empty() || !layer.yNodes.empty());
@@ -120,7 +124,8 @@ class LayerShader {
       setPixelContext(context_, x, 0);
       for (size_t i = 0; i < layer.xNodes.size(); ++i) {
         const int16_t node = layer.xNodes[i];
-        values_[node] = evaluateOp(program.expressions[static_cast<size_t>(node)], values_, context_, hwRandom);
+        values_[node] =
+            evaluateOpFixed(program.expressions[static_cast<size_t>(node)], values_, context_, hwRandom);
         xCache_[i * static_cast<size_t>(kCanvasWidthInt) + static_cast<size_t>(x)] = values_[node];
       }
     }
@@ -128,7 +133,8 @@ class LayerShader {
       setPixelContext(context_, 0, y);
       for (size_t i = 0; i < layer.yNodes.size(); ++i) {
         const int16_t node = layer.yNodes[i];
-        values_[node] = evaluateOp(program.expressions[static_cast<size_t>(node)], values_, context_, hwRandom);
+        values_[node] =
+            evaluateOpFixed(program.expressions[static_cast<size_t>(node)], values_, context_, hwRandom);
         yCache_[i * static_cast<size_t>(kCanvasHeightInt) + static_cast<size_t>(y)] = values_[node];
       }
     }
@@ -155,16 +161,16 @@ class LayerShader {
  private:
   void evaluateList(const std::vector<int16_t>& nodes) {
     for (const int16_t index : nodes) {
-      values_[index] = evaluateOp(program_.expressions[static_cast<size_t>(index)], values_, context_, hwRandom);
+      values_[index] = evaluateOpFixed(program_.expressions[static_cast<size_t>(index)], values_, context_, hwRandom);
     }
   }
 
   const CompiledProgram& program_;
   const CompiledLayer& layer_;
-  float* values_;
-  PixelContext& context_;
-  std::vector<float>& xCache_;
-  std::vector<float>& yCache_;
+  Fixed* values_;
+  FixedPixelContext& context_;
+  std::vector<Fixed>& xCache_;
+  std::vector<Fixed>& yCache_;
   bool useCache_ = false;
 };
 
@@ -174,7 +180,9 @@ void Executor::render(const CompiledProgram& program, const ExecutionContext& co
                       lamp::FrameBuffer& frameBuffer) const {
   const std::vector<ExpressionNode>& nodes = program.expressions;
   values_.resize(nodes.size());
+  fixedValues_.resize(nodes.size());
   float* values = values_.data();
+  Fixed* fixed = fixedValues_.data();
 
   PixelContext pixelContext;
   pixelContext.timeSeconds = context.timeSeconds;
@@ -182,11 +190,26 @@ void Executor::render(const CompiledProgram& program, const ExecutionContext& co
   pixelContext.temperatureC = context.temperatureC;
   pixelContext.humidityPercent = context.humidityPercent;
 
-  // Frame pass: evaluate every node once. Per-pixel nodes get a provisional value at (0, 0),
-  // which is what layer-level properties (x, y, scale, ...) use.
+  // Frame pass (float): evaluate every node once. Per-pixel nodes get a provisional value
+  // at (0, 0), which is what layer-level properties (x, y, scale, ...) use.
   for (size_t index = 0; index < nodes.size(); ++index) {
     values[index] = evaluateOp(nodes[index], values, pixelContext, hwRandom);
   }
+
+  // Boundary pass: frame-level values that per-pixel shading reads are converted to fixed
+  // point once per frame, reduced modulo the period their consumers are invariant under.
+  for (size_t index = 0; index < nodes.size(); ++index) {
+    const ExpressionNode& node = nodes[index];
+    if (!node.boundary) continue;
+    fixed[index] = node.op == ExpressionOp::kConstant ? node.fixedConstant
+                                                       : toFixed(reducePeriodic(values[index], node.modulus));
+  }
+
+  FixedPixelContext fixedContext;
+  fixedContext.timeSeconds = toFixed(context.timeSeconds);
+  fixedContext.deltaSeconds = toFixed(context.deltaSeconds);
+  fixedContext.temperatureC = toFixed(context.temperatureC);
+  fixedContext.humidityPercent = toFixed(context.humidityPercent);
 
   // Canvas: either start from black or keep a faded copy of the previous frame (trails).
   if (program.canvasConfig.fadeExpression >= 0) {
@@ -253,8 +276,8 @@ void Executor::render(const CompiledProgram& program, const ExecutionContext& co
 
     const bool alphaPerPixel =
         layer.alphaExpression >= 0 && nodes[static_cast<size_t>(layer.alphaExpression)].perPixel;
-    const float layerAlpha = alphaPerPixel ? 1.0f : clampFloat(valueAt(values_, layer.alphaExpression, 1.0f), 0.0f, 1.0f);
-    if (layerAlpha <= 0.0f) continue;
+    const int layerAlpha256 = alphaPerPixel ? 256 : floatToAlpha256(valueAt(values_, layer.alphaExpression, 1.0f));
+    if (layerAlpha256 <= 0) continue;
     const bool colorPerPixel = layer.hasPerPixelShading();
     const lamp::Rgb flatColor = colorPerPixel ? lamp::Rgb{0, 0, 0} : resolveColor(layer.color, values);
 
@@ -271,7 +294,10 @@ void Executor::render(const CompiledProgram& program, const ExecutionContext& co
     }
 
     const size_t shadedPixels = framePixels->size() * static_cast<size_t>(scale) * static_cast<size_t>(scale);
-    LayerShader shader(program, layer, values, pixelContext, xCache_, yCache_, colorPerPixel ? shadedPixels : 0);
+    LayerShader shader(program, layer, fixed, fixedContext, xCache_, yCache_, colorPerPixel ? shadedPixels : 0);
+    const auto shadedAlpha256 = [&]() {
+      return fixedToAlpha256(fixed[static_cast<size_t>(layer.alphaExpression)]);
+    };
 
     const bool smooth = layer.smooth;
     const float originX = smooth ? layerX : static_cast<float>(std::lround(layerX));
@@ -307,21 +333,21 @@ void Executor::render(const CompiledProgram& program, const ExecutionContext& co
             if (renderY < 0 || renderY >= kCanvasHeightInt) continue;
 
             lamp::Rgb source;
-            float alpha = layerAlpha;
+            int alpha256 = layerAlpha256;
             if (pixel.hasPixelColor) {
               source = lamp::Rgb{pixel.pr, pixel.pg, pixel.pb};
               if (alphaPerPixel) {
                 shader.shade(renderX, renderY);
-                alpha = clampFloat(values[layer.alphaExpression], 0.0f, 1.0f);
+                alpha256 = shadedAlpha256();
               }
             } else if (colorPerPixel) {
               shader.shade(renderX, renderY);
-              source = resolveColor(layer.color, values);
-              if (alphaPerPixel) alpha = clampFloat(values[layer.alphaExpression], 0.0f, 1.0f);
+              source = resolveColorFixed(layer.color, fixed);
+              if (alphaPerPixel) alpha256 = shadedAlpha256();
             } else {
               source = flatColor;
             }
-            paintCell(frameBuffer, renderX, renderY, source, alpha, layer.blendMode);
+            paintCell(frameBuffer, renderX, renderY, source, alpha256, layer.blendMode);
             continue;
           }
 
@@ -366,11 +392,11 @@ void Executor::render(const CompiledProgram& program, const ExecutionContext& co
       const float layerWeight = totalWeight - cell.paletteWeight;
 
       lamp::Rgb layerColor = flatColor;
-      float alpha = layerAlpha;
+      int alpha256 = layerAlpha256;
       if (colorPerPixel) {
         shader.shade(cellX, cellY);
-        layerColor = resolveColor(layer.color, values);
-        if (alphaPerPixel) alpha = clampFloat(values[layer.alphaExpression], 0.0f, 1.0f);
+        layerColor = resolveColorFixed(layer.color, fixed);
+        if (alphaPerPixel) alpha256 = shadedAlpha256();
       }
 
       const float inv = 1.0f / totalWeight;
@@ -379,7 +405,8 @@ void Executor::render(const CompiledProgram& program, const ExecutionContext& co
           toChannel((cell.g + static_cast<float>(layerColor.g) * layerWeight) * inv),
           toChannel((cell.b + static_cast<float>(layerColor.b) * layerWeight) * inv),
       };
-      paintCell(frameBuffer, cellX, cellY, source, std::min(1.0f, totalWeight) * alpha, layer.blendMode);
+      const int coverage256 = floatToAlpha256(totalWeight);
+      paintCell(frameBuffer, cellX, cellY, source, (coverage256 * alpha256 + 128) / 256, layer.blendMode);
       cell = SmoothCell{};
     }
   }

@@ -12,8 +12,10 @@
 #include "live/runtime/ExpressionEval.h"
 #include "live/runtime/LiveProgramService.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 
 namespace {
 
@@ -1381,6 +1383,229 @@ void test_axis_cache_matches_direct_evaluation_for_scaled_sprite() {
   }
 }
 
+// ─── Fixed-point evaluation ──────────────────────────────────────────────────
+
+std::string fullScreenSource(const std::string& colorLine, const std::string& alphaLine) {
+  std::string rows;
+  for (int r = 0; r < 16; ++r) rows += std::string(32, '#') + "\n";
+  return "effect \"fixed\"\n"
+         "sprite full {\n"
+         "  bitmap \"\"\"\n" + rows +
+         "  \"\"\"\n"
+         "}\n"
+         "layer l {\n"
+         "  use full\n"
+         "  color " + colorLine + "\n" +
+         (alphaLine.empty() ? std::string() : "  alpha = " + alphaLine + "\n") +
+         "}\n";
+}
+
+// Reference: the whole node list evaluated in float for one pixel, composited over black
+// exactly like paintCell() does for a normal-blend layer.
+lamp::Rgb referencePixel(const lamp::live::runtime::CompiledProgram& program, float t, int x, int y) {
+  using namespace lamp::live::runtime;
+  const CompiledLayer& layer = program.layers[0];
+  std::vector<float> values(program.expressions.size(), 0.0f);
+  PixelContext context;
+  context.timeSeconds = t;
+  context.x = static_cast<float>(x);
+  context.y = static_cast<float>(y);
+  context.nx = static_cast<float>(x) / 32.0f;
+  context.ny = static_cast<float>(y) / 15.0f;
+  for (size_t i = 0; i < program.expressions.size(); ++i) {
+    values[i] = evaluateOp(program.expressions[i], values.data(), context, []() { return 0U; });
+  }
+  const lamp::Rgb source = resolveColor(layer.color, values.data());
+  float alpha = 1.0f;
+  if (layer.alphaExpression >= 0) alpha = clampFloat(values[static_cast<size_t>(layer.alphaExpression)], 0.0f, 1.0f);
+  const int alpha256 = static_cast<int>(alpha * 256.0f + 0.5f);
+  return lamp::Rgb{static_cast<uint8_t>((source.r * alpha256) / 256), static_cast<uint8_t>((source.g * alpha256) / 256),
+                   static_cast<uint8_t>((source.b * alpha256) / 256)};
+}
+
+// Renders a full-screen layer through the executor (fixed point) and compares every pixel
+// with the float reference.
+void expectFixedMatchesFloat(const std::string& colorLine, const std::string& alphaLine, float t, int tolerance) {
+  const std::string source = fullScreenSource(colorLine, alphaLine);
+  lamp::live::runtime::CompiledProgram program;
+  std::vector<lamp::live::Diagnostic> diagnostics;
+  if (!compileSource(source, program, diagnostics)) {
+    TEST_FAIL_MESSAGE(("compile failed: " + colorLine + " | " + diagnostics[0].message).c_str());
+  }
+  lamp::MatrixLayout layout;
+  lamp::FrameBuffer frameBuffer(layout);
+  lamp::live::runtime::Executor executor;
+  lamp::live::runtime::ExecutionContext context;
+  context.timeSeconds = t;
+  executor.render(program, context, frameBuffer);
+
+  int worst = 0;
+  for (int y = 0; y < 16; ++y) {
+    for (int x = 0; x < 32; ++x) {
+      const lamp::Rgb expected = referencePixel(program, t, x, y);
+      const lamp::Rgb actual = frameBuffer.getPixel(y, x);
+      worst = std::max({worst, std::abs(expected.r - actual.r), std::abs(expected.g - actual.g),
+                        std::abs(expected.b - actual.b)});
+    }
+  }
+  char message[256];
+  std::snprintf(message, sizeof(message), "max channel error %d > %d for %s", worst, tolerance, colorLine.c_str());
+  TEST_ASSERT_TRUE_MESSAGE(worst <= tolerance, message);
+}
+
+void test_fixed_sin_cos_match_libm() {
+  using namespace lamp::live::runtime;
+  for (int i = -200; i < 200; ++i) {
+    const float angle = static_cast<float>(i) * 0.137f;
+    TEST_ASSERT_FLOAT_WITHIN(0.002f, std::sin(angle), fromFixed(sinFixed(toFixed(angle))));
+    TEST_ASSERT_FLOAT_WITHIN(0.002f, std::cos(angle), fromFixed(cosFixed(toFixed(angle))));
+  }
+  // Large arguments: the phase is computed with a 64-bit product, no precision cliff.
+  TEST_ASSERT_FLOAT_WITHIN(0.002f, std::sin(12345.5), fromFixed(sinFixed(toFixed(12345.5f))));
+  TEST_ASSERT_FLOAT_WITHIN(0.002f, std::sin(-400000.25), fromFixed(sinFixed(toFixed(-400000.25f))));
+  TEST_ASSERT_EQUAL_INT32(0, sinFixed(0));
+  TEST_ASSERT_EQUAL_INT32(kFixedOne, cosFixed(0));
+}
+
+void test_fixed_noise_dist_sqrt_match_float() {
+  using namespace lamp::live::runtime;
+  for (int i = 0; i < 300; ++i) {
+    const float x = static_cast<float>(i) * 0.173f - 20.0f;
+    const float y = static_cast<float>(i) * 0.061f;
+    const float z = 1.7f + static_cast<float>(i % 7) * 0.5f;
+    const float expected = valueNoise(x, y, z);
+    const float actual = fromFixed(valueNoiseFixed(toFixed(x), toFixed(y), toFixed(z)));
+    TEST_ASSERT_FLOAT_WITHIN(0.004f, expected, actual);
+    TEST_ASSERT_TRUE(actual >= 0.0f && actual <= 1.0f);
+  }
+  TEST_ASSERT_EQUAL_INT32(kFixedOne, cylinderDistanceFixed(toFixed(31.0f), 0, 0, 0));
+  TEST_ASSERT_FLOAT_WITHIN(0.002f, cylinderDistance(3.5f, 2.0f, 10.0f, 7.0f),
+                           fromFixed(cylinderDistanceFixed(toFixed(3.5f), toFixed(2.0f), toFixed(10.0f), toFixed(7.0f))));
+  TEST_ASSERT_FLOAT_WITHIN(0.002f, cylinderDistance(30.0f, 15.0f, 2.0f, 0.0f),
+                           fromFixed(cylinderDistanceFixed(toFixed(30.0f), toFixed(15.0f), toFixed(2.0f), 0)));
+  TEST_ASSERT_EQUAL_INT32(4 * kFixedOne, sqrtFixed(16 * kFixedOne));
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, std::sqrt(2.0f), fromFixed(sqrtFixed(2 * kFixedOne)));
+  TEST_ASSERT_FLOAT_WITHIN(0.5f, std::sqrt(400000.0f), fromFixed(sqrtFixed(toFixed(400000.0f))));
+  TEST_ASSERT_EQUAL_INT32(0, sqrtFixed(-5 * kFixedOne));
+}
+
+void test_fixed_arithmetic_saturates_instead_of_wrapping() {
+  using namespace lamp::live::runtime;
+  TEST_ASSERT_EQUAL_INT32(kFixedMax, mulFixed(toFixed(500000.0f), toFixed(10.0f)));
+  TEST_ASSERT_EQUAL_INT32(kFixedMin, mulFixed(toFixed(-500000.0f), toFixed(10.0f)));
+  TEST_ASSERT_EQUAL_INT32(kFixedMax, addFixed(kFixedMax, kFixedOne));
+  TEST_ASSERT_EQUAL_INT32(kFixedMin, subFixed(kFixedMin, kFixedOne));
+  TEST_ASSERT_EQUAL_INT32(kFixedMax, negFixed(kFixedMin));
+  TEST_ASSERT_EQUAL_INT32(kFixedMax, toFixed(1.0e9f));
+  TEST_ASSERT_EQUAL_INT32(kFixedMin, toFixed(-1.0e9f));
+  TEST_ASSERT_EQUAL_INT32(0, divFixed(5 * kFixedOne, 0));
+  TEST_ASSERT_EQUAL_INT32(kFixedMax, divFixed(toFixed(400000.0f), toFixed(0.001f)));
+  TEST_ASSERT_EQUAL_INT32(toFixed(2.5f), divFixed(5 * kFixedOne, 2 * kFixedOne));
+  TEST_ASSERT_EQUAL_INT32(toFixed(0.0625f), powFixed(toFixed(0.5f), 4 * kFixedOne));
+  TEST_ASSERT_EQUAL_INT32(kFixedOne, powFixed(toFixed(7.0f), 0));
+  TEST_ASSERT_FLOAT_WITHIN(0.002f, std::pow(0.3f, 2.5f), fromFixed(powFixed(toFixed(0.3f), toFixed(2.5f))));
+  TEST_ASSERT_EQUAL_INT32(toFixed(-1.0f), floorFixed(toFixed(-0.25f)));
+  TEST_ASSERT_EQUAL_INT32(toFixed(0.75f), fractFixed(toFixed(-0.25f)));
+}
+
+void test_fixed_evaluator_matches_float_evaluator() {
+  const float t = 2.3f;
+  // Trigonometry, hsv hue wrap, t × k crossing the float→fixed boundary (plasma).
+  expectFixedMatchesFloat(
+      "hsv(sin(nx * pi * 4 + t) * 30 + cos(ny * 6 + t * 0.7) * 30 + t * 20, 1, 0.5 + 0.5 * sin(nx * pi * 2 + ny * 4 + t))",
+      "", t, 2);
+  // Noise on both axes, noise on the circumference, cylinder distance.
+  expectFixedMatchesFloat(
+      "rgb(noise(x * 0.2, y * 0.25, t * 0.5) * 255, noise(2.2 * cos(nx * 2 * pi), 2.2 * sin(nx * 2 * pi), y * 0.32 - t * 2.4) * 255, dist(x, y, 16 + 5 * sin(t * 0.3), 8) * 8)",
+      "", t, 2);
+  // Shaping functions: pow of tri of dist, ease/fract, smoothstep, step, mix as per-pixel alpha.
+  expectFixedMatchesFloat(
+      "rgb(pow(tri(dist(x, y, 16, 8) * 0.11 - t * 0.7), 5) * 255, ease(fract(x * 0.1 + t)) * 255, smoothstep(2, 12, y) * 255)",
+      "clamp(mix(0.2, 1, ny), 0, 1) * step(0.5, fract(x * 0.37))", t, 2);
+  // Integer-ish math: floor, modulo (negative numerators), abs, sqrt, division, min/max.
+  expectFixedMatchesFloat(
+      "rgb(floor(x / 3) * 20 + ((x - 20) % 7) * 10 + 128, abs(y - 8) * 10 + max(x, y) * 4, sqrt(x * y) * 10 + 255 * y / (x + 1) / 4 + min(x, 10))",
+      "", t, 2);
+  // Comparisons and logic, if(), negative hue, non-integer pow (float fallback) and pow(v, 0.5).
+  expectFixedMatchesFloat(
+      "hsv(-x * 10 - t * 50 + if(x > 15, 90, 0), 0.5 + 0.5 * ny, (x >= 8 && y < 8) * 0.5 + (x == y || !(y > 3)) * 0.5)",
+      "0.3 + 0.35 * pow(ny, 2.5) + 0.35 * pow(nx, 0.5)", t, 2);
+  // The same kind of expression much later: t × k has outgrown the fixed range, periods take over.
+  expectFixedMatchesFloat("hsv(t * 20 + x * 5, 1, 0.5 + 0.5 * tri(t * 0.25 + x * 0.37))", "", 20000.0f, 2);
+}
+
+void test_boundary_nodes_carry_consumer_period() {
+  using namespace lamp::live::runtime;
+  const auto findBoundary = [](const CompiledProgram& program, ExpressionOp op,
+                               float constantChild) -> const ExpressionNode* {
+    for (const ExpressionNode& node : program.expressions) {
+      if (node.op != op || !node.boundary) continue;
+      if (op == ExpressionOp::kMultiply) {
+        const float k = program.expressions[static_cast<size_t>(node.children[1])].constant;
+        if (std::fabs(k - constantChild) > 1e-6f) continue;
+      }
+      return &node;
+    }
+    return nullptr;
+  };
+
+  CompiledProgram program;
+  std::vector<lamp::live::Diagnostic> diagnostics;
+  TEST_ASSERT_TRUE(compileSource(fullScreenSource("hsv(t * 20 + x * 5, 1, 1)", ""), program, diagnostics));
+  const ExpressionNode* hueTerm = findBoundary(program, ExpressionOp::kMultiply, 20.0f);
+  TEST_ASSERT_NOT_NULL(hueTerm);
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, 360.0f, hueTerm->modulus);
+
+  CompiledProgram program2;
+  TEST_ASSERT_TRUE(compileSource(
+      fullScreenSource("rgb(sin(nx * 2 + t) * 255, fract(t * 0.5 + nx) * 255, noise(x, y, t * 2.4) * 255)", ""),
+      program2, diagnostics));
+  const ExpressionNode* time = findBoundary(program2, ExpressionOp::kTime, 0.0f);
+  TEST_ASSERT_NOT_NULL(time);
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, kTwoPi, time->modulus);
+  const ExpressionNode* fractTerm = findBoundary(program2, ExpressionOp::kMultiply, 0.5f);
+  TEST_ASSERT_NOT_NULL(fractTerm);
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, 1.0f, fractTerm->modulus);
+  const ExpressionNode* noiseTerm = findBoundary(program2, ExpressionOp::kMultiply, 2.4f);
+  TEST_ASSERT_NOT_NULL(noiseTerm);
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, kNoiseLatticePeriod, noiseTerm->modulus);
+
+  // sin((t + x) * 0.5): the period propagates through the per-pixel multiply as 2π / 0.5.
+  CompiledProgram program3;
+  TEST_ASSERT_TRUE(compileSource(fullScreenSource("rgb(sin((t + x) * 0.5) * 255, 0, 0)", ""), program3, diagnostics));
+  const ExpressionNode* time3 = findBoundary(program3, ExpressionOp::kTime, 0.0f);
+  TEST_ASSERT_NOT_NULL(time3);
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, 2.0f * kTwoPi, time3->modulus);
+
+  // step(t, x) is not periodic in t: no reduction, the value saturates instead.
+  CompiledProgram program4;
+  TEST_ASSERT_TRUE(compileSource(fullScreenSource("rgb(step(t, x) * 255, 0, 0)", ""), program4, diagnostics));
+  const ExpressionNode* time4 = findBoundary(program4, ExpressionOp::kTime, 0.0f);
+  TEST_ASSERT_NOT_NULL(time4);
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, time4->modulus);
+
+  // A layer without per-pixel shading has no boundary nodes at all.
+  CompiledProgram program5;
+  TEST_ASSERT_TRUE(compileSource(wrapDotLayer("  color hsv(t * 20, 1, 1)\n  x = 1\n  y = 1\n"), program5, diagnostics));
+  for (const ExpressionNode& node : program5.expressions) TEST_ASSERT_FALSE(node.boundary);
+}
+
+void test_long_running_time_keeps_per_pixel_hue_exact() {
+  // t = 100000 s: t * 20 = 2 000 000 is far outside Q20.12, but hue is periodic in 360.
+  const float t = 100000.0f;
+  lamp::MatrixLayout layout;
+  lamp::FrameBuffer frameBuffer(layout);
+  renderOnce(fullScreenSource("hsv(t * 20 + x * 5, 1, 1)", ""), frameBuffer, t);
+  for (int x = 0; x < 32; x += 3) {
+    const float hue = std::fmod(t * 20.0f + static_cast<float>(x) * 5.0f, 360.0f);
+    const lamp::Rgb expected = lamp::live::runtime::hsvToRgb(hue, 1.0f, 1.0f);
+    const lamp::Rgb actual = frameBuffer.getPixel(4, x);
+    TEST_ASSERT_UINT8_WITHIN(2, expected.r, actual.r);
+    TEST_ASSERT_UINT8_WITHIN(2, expected.g, actual.g);
+    TEST_ASSERT_UINT8_WITHIN(2, expected.b, actual.b);
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1433,5 +1658,11 @@ int main(int argc, char** argv) {
   RUN_TEST(test_shading_nodes_are_split_by_axis);
   RUN_TEST(test_small_sprite_per_pixel_color_without_axis_cache);
   RUN_TEST(test_axis_cache_matches_direct_evaluation_for_scaled_sprite);
+  RUN_TEST(test_fixed_sin_cos_match_libm);
+  RUN_TEST(test_fixed_noise_dist_sqrt_match_float);
+  RUN_TEST(test_fixed_arithmetic_saturates_instead_of_wrapping);
+  RUN_TEST(test_fixed_evaluator_matches_float_evaluator);
+  RUN_TEST(test_boundary_nodes_carry_consumer_period);
+  RUN_TEST(test_long_running_time_keeps_per_pixel_hue_exact);
   return UNITY_END();
 }

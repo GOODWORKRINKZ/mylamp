@@ -45,9 +45,10 @@ class Executor {
   };
 
   // Scratch buffers reused between frames to avoid per-frame heap churn.
-  mutable std::vector<float> values_;
-  mutable std::vector<float> xCache_;  // per-column values of x-only shading nodes
-  mutable std::vector<float> yCache_;  // per-row values of y-only shading nodes
+  mutable std::vector<float> values_;         // frame pass: every node, evaluated in float
+  mutable std::vector<int32_t> fixedValues_;  // Q20.12 values used by per-pixel shading
+  mutable std::vector<int32_t> xCache_;       // per-column values of x-only shading nodes
+  mutable std::vector<int32_t> yCache_;       // per-row values of y-only shading nodes
   mutable std::vector<SmoothCell> smoothCells_;
   mutable std::vector<uint16_t> smoothDirty_;
 };

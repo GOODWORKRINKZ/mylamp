@@ -72,12 +72,24 @@ enum : uint8_t {
 struct ExpressionNode {
   ExpressionOp op = ExpressionOp::kConstant;
   // True when the value depends on the pixel being shaded (x, y, nx, ny, random()).
-  // Nodes without this flag are evaluated once per frame.
+  // Nodes without this flag are evaluated once per frame (in float); nodes with it are
+  // evaluated per pixel / column / row in Q20.12 fixed point.
   bool perPixel = false;
+  // Frame-level node whose value is read by fixed-point (per-pixel) evaluation: the
+  // executor converts it to fixed point once per frame.
+  bool boundary = false;
   // Bit set of kDep* flags. Nodes that depend on only one axis are evaluated once per
   // column/row instead of once per pixel.
   uint8_t deps = kDepNone;
   float constant = 0.0f;
+  // `constant` in Q20.12, filled by the compiler.
+  int32_t fixedConstant = 0;
+  // For boundary nodes: period (> 0) all fixed-point consumers are invariant under
+  // (2π for sin/cos, 1 for fract/tri, 360 for an hsv hue, ...). The executor reduces the
+  // float value modulo this period before converting it, so expressions such as
+  // t * 20 + x * 5 keep working long after t * 20 has outgrown the fixed range.
+  // 0 means no such period is known and the value saturates at ±524288.
+  float modulus = 0.0f;
   int16_t children[4] = {-1, -1, -1, -1};
 };
 

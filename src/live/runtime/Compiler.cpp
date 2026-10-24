@@ -3,6 +3,7 @@
 #include <ctype.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -441,10 +442,14 @@ class ExpressionCompiler {
       ExpressionNode constant;
       constant.op = ExpressionOp::kConstant;
       constant.constant = folded;
+      constant.fixedConstant = toFixed(folded);
       const int16_t existing = findExisting(constant);
       return existing >= 0 ? existing : pushNode(constant);
     }
 
+    if (node.op == ExpressionOp::kConstant) {
+      node.fixedConstant = toFixed(node.constant);
+    }
     if (!isRandomOp(node.op)) {
       const int16_t existing = findExisting(node);
       if (existing >= 0) return existing;
@@ -775,6 +780,138 @@ bool compileLayer(const lamp::live::dsl::LayerDeclaration& layer, const std::str
   return true;
 }
 
+// Combines two period constraints on the same node: -1 = unconstrained so far, 0 = a
+// consumer is not periodic (no reduction allowed), > 0 = the consumer repeats with that
+// period. Two periods are compatible when one is an integer multiple of the other.
+float combinePeriods(float a, float b) {
+  if (a < 0.0f) return b;
+  if (b < 0.0f) return a;
+  if (a == 0.0f || b == 0.0f) return 0.0f;
+  if (a == b) return a;
+  const float hi = a > b ? a : b;
+  const float lo = a > b ? b : a;
+  const float ratio = hi / lo;
+  const float rounded = std::floor(ratio + 0.5f);
+  return std::fabs(ratio - rounded) < 1e-4f * rounded ? hi : 0.0f;
+}
+
+// Marks the frame-level nodes whose values cross into fixed-point shading and works out,
+// for each of them, the period its per-pixel consumers are invariant under (see
+// ExpressionNode::modulus). Walks the node list backwards so every consumer is final
+// before its children are visited.
+void annotateFixedBoundary(CompiledProgram& compiled) {
+  std::vector<ExpressionNode>& nodes = compiled.expressions;
+  const size_t count = nodes.size();
+  std::vector<float> period(count, -1.0f);
+  std::vector<uint8_t> shaded(count, 0);      // evaluated in fixed point by at least one layer
+  std::vector<uint8_t> referenced(count, 0);  // read by fixed-point evaluation or colour resolution
+
+  const auto constrain = [&](int16_t index, float value) {
+    if (index < 0) return;
+    referenced[static_cast<size_t>(index)] = 1;
+    period[static_cast<size_t>(index)] = combinePeriods(period[static_cast<size_t>(index)], value);
+  };
+  const auto constantOf = [&](int16_t index, float& value) {
+    if (index < 0) return false;
+    const ExpressionNode& node = nodes[static_cast<size_t>(index)];
+    if (node.op != ExpressionOp::kConstant) return false;
+    value = node.constant;
+    return true;
+  };
+
+  for (const CompiledLayer& layer : compiled.layers) {
+    if (!layer.hasPerPixelShading()) continue;
+    for (const std::vector<int16_t>* list : {&layer.xNodes, &layer.yNodes, &layer.pixelNodes}) {
+      for (const int16_t index : *list) shaded[static_cast<size_t>(index)] = 1;
+    }
+    for (int channel = 0; channel < 3; ++channel) {
+      const bool hue = layer.color.model == ColorModel::kHsv && channel == 0;
+      constrain(layer.color.channels[channel], hue ? 360.0f : 0.0f);
+    }
+    constrain(layer.alphaExpression, 0.0f);
+  }
+
+  for (size_t i = count; i-- > 0;) {
+    if (!shaded[i]) continue;
+    const ExpressionNode& node = nodes[i];
+    const float p = period[i] > 0.0f ? period[i] : 0.0f;
+    const int16_t* c = node.children;
+    for (int slot = 0; slot < 4; ++slot) {
+      if (c[slot] >= 0) referenced[static_cast<size_t>(c[slot])] = 1;
+    }
+    float k = 0.0f;
+    switch (node.op) {
+      case ExpressionOp::kSin:
+      case ExpressionOp::kCos:
+        constrain(c[0], kTwoPi);
+        break;
+      case ExpressionOp::kFract:
+      case ExpressionOp::kTri:
+        constrain(c[0], 1.0f);
+        break;
+      case ExpressionOp::kNoise:
+        constrain(c[0], kNoiseLatticePeriod);
+        constrain(c[1], kNoiseLatticePeriod);
+        constrain(c[2], kNoiseLatticePeriod);
+        break;
+      case ExpressionOp::kAdd:
+      case ExpressionOp::kSubtract:
+        constrain(c[0], p);
+        constrain(c[1], p);
+        break;
+      case ExpressionOp::kNegate:
+        constrain(c[0], p);
+        break;
+      case ExpressionOp::kMultiply:
+        if (constantOf(c[1], k) && k != 0.0f) {
+          constrain(c[0], p > 0.0f ? p / std::fabs(k) : 0.0f);
+        } else if (constantOf(c[0], k) && k != 0.0f) {
+          constrain(c[1], p > 0.0f ? p / std::fabs(k) : 0.0f);
+        } else {
+          constrain(c[0], 0.0f);
+          constrain(c[1], 0.0f);
+        }
+        break;
+      case ExpressionOp::kDivide:
+        if (constantOf(c[1], k) && k != 0.0f) {
+          constrain(c[0], p > 0.0f ? p * std::fabs(k) : 0.0f);
+        } else {
+          constrain(c[0], 0.0f);
+          constrain(c[1], 0.0f);
+        }
+        break;
+      case ExpressionOp::kModulo:
+        // a % d is invariant under shifts of a by d while a stays non-negative.
+        constrain(c[0], constantOf(c[1], k) && k > 0.0f ? k : 0.0f);
+        constrain(c[1], 0.0f);
+        break;
+      case ExpressionOp::kFloor:
+        constrain(c[0], p > 0.0f && std::floor(p) == p ? p : 0.0f);
+        break;
+      case ExpressionOp::kIf:
+        constrain(c[0], 0.0f);
+        constrain(c[1], p);
+        constrain(c[2], p);
+        break;
+      case ExpressionOp::kDist:
+        constrain(c[0], kCanvasWidth);
+        constrain(c[1], 0.0f);
+        constrain(c[2], kCanvasWidth);
+        constrain(c[3], 0.0f);
+        break;
+      default:
+        for (int slot = 0; slot < 4; ++slot) constrain(c[slot], 0.0f);
+        break;
+    }
+  }
+
+  for (size_t i = 0; i < count; ++i) {
+    ExpressionNode& node = nodes[i];
+    node.boundary = !node.perPixel && referenced[i] != 0;
+    node.modulus = node.boundary && period[i] > 0.0f ? period[i] : 0.0f;
+  }
+}
+
 bool evaluateComparison(int value, int bound, const std::string& op) {
   if (op == "<") return value < bound;
   if (op == "<=") return value <= bound;
@@ -903,6 +1040,7 @@ bool Compiler::compile(const dsl::Program& program, CompiledProgram& compiledPro
     }
   }
 
+  annotateFixedBoundary(compiled);
   compiledProgram = std::move(compiled);
   return true;
 }
