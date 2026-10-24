@@ -280,15 +280,71 @@ function createMockState(scenarioId) {
   }
 }
 
+function withDisplayDefaults(state) {
+  if (!state.display) {
+    state.display = { brightness: 32, maxBrightness: 96 };
+  }
+  if (state.status && state.status.fps === undefined) {
+    state.status.fps = 58;
+    state.status.loopUs = 16400;
+    state.status.avgFrameTimeUs = 16400;
+    state.status.minFrameTimeUs = 15900;
+    state.status.maxFrameTimeUs = 17800;
+  }
+  return state;
+}
+
 function getState(scenarioId) {
   if (!scenarioState.has(scenarioId)) {
-    scenarioState.set(scenarioId, createMockState(scenarioId));
+    scenarioState.set(scenarioId, withDisplayDefaults(createMockState(scenarioId)));
   }
   return scenarioState.get(scenarioId);
 }
 
+// Mock frame: a slow plasma plus a bright orbiting dot, so the preview has motion
+// without a real lamp. Layout = GET /api/frame on the device (16 rows × 32 cols × RGB).
+function hsvToRgbBytes(h, s, v) {
+  const hue = (((h % 360) + 360) % 360) / 60;
+  const c = v * s;
+  const x = c * (1 - Math.abs((hue % 2) - 1));
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  if (hue < 1) { r = c; g = x; } else if (hue < 2) { r = x; g = c; } else if (hue < 3) { g = c; b = x; }
+  else if (hue < 4) { g = x; b = c; } else if (hue < 5) { r = x; b = c; } else { r = c; b = x; }
+  const m = v - c;
+  return [Math.round((r + m) * 255), Math.round((g + m) * 255), Math.round((b + m) * 255)];
+}
+
+export function buildMockFrame(nowMs = Date.now()) {
+  const cols = 32;
+  const rows = 16;
+  const t = nowMs / 1000;
+  const bytes = Buffer.alloc(cols * rows * 3);
+  for (let row = 0; row < rows; row++) {
+    for (let col = 0; col < cols; col++) {
+      const nx = col / cols;
+      const ny = row / (rows - 1);
+      const hue = Math.sin(nx * Math.PI * 4 + t) * 30 + Math.cos(ny * 6 + t * 0.7) * 30 + t * 20;
+      const value = 0.25 + 0.25 * Math.sin(nx * Math.PI * 2 + ny * 4 + t);
+      const [r, g, b] = hsvToRgbBytes(hue, 1, value);
+      const index = (row * cols + col) * 3;
+      bytes[index] = r;
+      bytes[index + 1] = g;
+      bytes[index + 2] = b;
+    }
+  }
+  const dotCol = Math.floor((((t * 6) % cols) + cols) % cols);
+  const dotRow = Math.floor(8 + 5 * Math.sin(t * 1.3));
+  const index = (dotRow * cols + dotCol) * 3;
+  bytes[index] = 255;
+  bytes[index + 1] = 240;
+  bytes[index + 2] = 200;
+  return bytes;
+}
+
 function resetState(scenarioId) {
-  const seeded = createMockState(scenarioId);
+  const seeded = withDisplayDefaults(createMockState(scenarioId));
   scenarioState.set(scenarioId, seeded);
   return seeded;
 }
@@ -384,6 +440,31 @@ export async function handleApi(req, res) {
 
   if (pathname === "/__dev/reset" && method === "POST") {
     sendJson(res, 200, { ok: true, scenario: scenarioId, status: resetState(scenarioId).status });
+    return true;
+  }
+
+  if (pathname === "/api/frame" && method === "GET") {
+    res.statusCode = 200;
+    res.setHeader("Content-Type", "application/octet-stream");
+    res.setHeader("Cache-Control", "no-store");
+    res.end(buildMockFrame());
+    return true;
+  }
+
+  if (pathname === "/api/settings/display" && method === "GET") {
+    sendJson(res, 200, state.display);
+    return true;
+  }
+
+  if (pathname === "/api/settings/display" && method === "POST") {
+    const body = parseRequestBody(await readBody(req));
+    const requested = Number.parseInt(String(body.brightness ?? ""), 10);
+    if (!Number.isFinite(requested)) {
+      sendJson(res, 400, { error: "brightness is required" });
+      return true;
+    }
+    state.display.brightness = Math.min(state.display.maxBrightness, Math.max(1, requested));
+    sendJson(res, 200, state.display);
     return true;
   }
 

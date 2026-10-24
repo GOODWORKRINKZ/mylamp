@@ -23,6 +23,23 @@ void FrameBuffer::fill(Rgb color) {
   }
 }
 
+void FrameBuffer::fade(uint8_t keep) {
+  if (keep == 255U) {
+    return;
+  }
+  if (keep == 0U) {
+    clear();
+    return;
+  }
+  const uint16_t factor = keep;
+  for (Rgb& pixel : pixels_) {
+    // Integer truncation guarantees dim pixels eventually reach 0.
+    pixel.r = static_cast<uint8_t>((pixel.r * factor) / 255U);
+    pixel.g = static_cast<uint8_t>((pixel.g * factor) / 255U);
+    pixel.b = static_cast<uint8_t>((pixel.b * factor) / 255U);
+  }
+}
+
 void FrameBuffer::setPixel(int16_t x, int16_t y, Rgb color) {
   const uint16_t index = layout_.toLinearIndex(x, y);
   if (index == MatrixLayout::kInvalidIndex || index >= pixels_.size()) {

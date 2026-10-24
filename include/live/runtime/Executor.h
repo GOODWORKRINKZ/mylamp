@@ -1,6 +1,9 @@
 #pragma once
 
+#include <stdint.h>
+
 #include <string>
+#include <vector>
 
 #include "FrameBuffer.h"
 #include "live/runtime/CompiledProgram.h"
@@ -32,6 +35,21 @@ class Executor {
               lamp::FrameBuffer& frameBuffer) const;
 
  private:
+  // Accumulator cell for sub-pixel ("smooth") layers.
+  struct SmoothCell {
+    float r = 0.0f;
+    float g = 0.0f;
+    float b = 0.0f;
+    float weight = 0.0f;         // total coverage from all sprite pixels
+    float paletteWeight = 0.0f;  // part of `weight` that carries its own (palette) color
+  };
+
+  // Scratch buffers reused between frames to avoid per-frame heap churn.
+  mutable std::vector<float> values_;
+  mutable std::vector<float> xCache_;  // per-column values of x-only shading nodes
+  mutable std::vector<float> yCache_;  // per-row values of y-only shading nodes
+  mutable std::vector<SmoothCell> smoothCells_;
+  mutable std::vector<uint16_t> smoothDirty_;
 };
 
 }  // namespace live::runtime

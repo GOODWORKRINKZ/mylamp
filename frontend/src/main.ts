@@ -2,9 +2,12 @@ import "./styles/app.css";
 import { editorHelpSections } from "./editor/help";
 import { highlightLux } from "./editor/luxHighlight";
 import { starterSnippets, type StarterSnippet } from "./editor/snippets";
+import { installEditorKeys } from "./ui/editorKeys";
+import { LampPreview, PREVIEW_FRAME_BYTES, type PreviewMode } from "./ui/preview";
 import { defaultScenarioId, isScenarioId, scenarioDefinitions } from "./dev/mockScenarios";
 import { renderShellMarkup } from "./ui/shellTemplate";
 import type {
+  DisplaySettingsPayload,
   LiveDiagnosticResponse,
   NetworkSettingsPayload,
   PlaylistEntryPayload,
@@ -70,6 +73,15 @@ let activeEditingPresetId = "";
 let activeEditingEffectName = "";
 let activeEditingPlaylistId = "";
 let playlistEditorDraft: PlaylistPayload | null = null;
+let lampPreview: LampPreview | null = null;
+let liveMode = false;
+let liveRunTimer = 0;
+let draftSaveTimer = 0;
+let brightnessSaveTimer = 0;
+let framePollTimer = 0;
+let frameRequestInFlight = false;
+let frameFailures = 0;
+let currentDisplaySettings: DisplaySettingsPayload | null = null;
 
 const timezoneOptions: Array<{ value: string; label: string }> = [
   { value: "UTC0", label: "UTC" },
@@ -1700,6 +1712,7 @@ function setEditorValue(value: string): void {
   if (editor) {
     editor.value = value;
     updateEditorHighlight();
+    scheduleDraftSave();
   }
 }
 
@@ -1908,8 +1921,10 @@ function bindEditorFocusHints(): void {
   });
 
   editor.addEventListener("input", () => {
-    setText("editor-status", "Есть новые правки. Можно проверить, запустить или сохранить идею.");
+    setText("editor-status", liveMode ? "Live: правки улетят на лампу через мгновение." : "Есть новые правки. Ctrl+Enter — запустить, Ctrl+S — сохранить.");
     updateEditorHighlight();
+    scheduleDraftSave();
+    scheduleLiveRun();
   });
 
   editor.addEventListener("scroll", syncEditorScroll);
@@ -2197,6 +2212,7 @@ function syncStatusLabel(status: string): string {
 
 function renderStatus(status: StatusPayload): void {
   currentStatus = status;
+  renderPerf(status);
   setText("statusbar-build", `${status.version} · ${status.channel}`);
   setText("statusbar-preset", status.activePresetName || status.activePresetId || "Пусто");
   setText("statusbar-autoplay", status.autoplayEnabled ? "Вкл" : "Выкл");
@@ -2241,11 +2257,255 @@ async function refreshStatus(): Promise<void> {
   }
 }
 
+
+/* ===== DRAFT AUTOSAVE ===== */
+
+const draftStorageKey = "mylamp-draft";
+
+function saveDraftNow(): void {
+  try {
+    localStorage.setItem(draftStorageKey, getEditorValue());
+  } catch {
+    // Storage may be unavailable (private mode); the editor still works without it.
+  }
+}
+
+function scheduleDraftSave(): void {
+  window.clearTimeout(draftSaveTimer);
+  draftSaveTimer = window.setTimeout(saveDraftNow, 400);
+}
+
+function restoreDraft(): boolean {
+  try {
+    const draft = localStorage.getItem(draftStorageKey);
+    if (draft && draft.trim()) {
+      setEditorValue(draft);
+      setText("editor-status", "Черновик восстановлен из прошлой сессии.");
+      setText("diagnostics-summary", "Продолжаем с того места, где остановились. Ctrl+Enter запускает код на лампе.");
+      return true;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return false;
+}
+
+/* ===== LIVE MODE (auto-run on edit) ===== */
+
+function scheduleLiveRun(): void {
+  if (!liveMode) {
+    return;
+  }
+  window.clearTimeout(liveRunTimer);
+  liveRunTimer = window.setTimeout(() => {
+    void postLiveAction("/api/live/run");
+  }, 650);
+}
+
+function bindLiveToggle(): void {
+  const toggle = document.getElementById("live-toggle") as HTMLInputElement | null;
+  if (!toggle) {
+    return;
+  }
+  toggle.addEventListener("change", () => {
+    liveMode = toggle.checked;
+    if (liveMode) {
+      setText("editor-status", "Live включён: каждое изменение сразу уходит на лампу.");
+      void postLiveAction("/api/live/run");
+    } else {
+      window.clearTimeout(liveRunTimer);
+      setText("editor-status", "Live выключен. Запускай вручную: кнопка или Ctrl+Enter.");
+    }
+  });
+}
+
+/* ===== EDITOR KEYS ===== */
+
+function bindEditorKeys(): void {
+  const editor = document.getElementById("editor-code") as HTMLTextAreaElement | null;
+  if (!editor) {
+    return;
+  }
+  installEditorKeys(editor, {
+    onRun: () => {
+      void postLiveAction("/api/live/run");
+    },
+    onSave: () => {
+      void savePreset();
+    },
+  });
+}
+
+/* ===== LAMP PREVIEW ===== */
+
+const previewModeStorageKey = "mylamp-preview-mode";
+
+function readStoredPreviewMode(): PreviewMode {
+  try {
+    return localStorage.getItem(previewModeStorageKey) === "cylinder" ? "cylinder" : "flat";
+  } catch {
+    return "flat";
+  }
+}
+
+function syncPreviewModeButtons(mode: PreviewMode): void {
+  document.querySelectorAll<HTMLButtonElement>("[data-preview-mode]").forEach((button) => {
+    button.classList.toggle("lamp-preview__mode--active", button.dataset.previewMode === mode);
+  });
+}
+
+function scheduleFramePoll(delayMs: number): void {
+  window.clearTimeout(framePollTimer);
+  framePollTimer = window.setTimeout(() => {
+    void pollFrame();
+  }, delayMs);
+}
+
+async function pollFrame(): Promise<void> {
+  if (!lampPreview) {
+    return;
+  }
+  if (document.hidden || frameRequestInFlight) {
+    scheduleFramePoll(500);
+    return;
+  }
+
+  frameRequestInFlight = true;
+  try {
+    const response = await fetch("/api/frame", { headers: buildApiHeaders(), cache: "no-store" });
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.length >= PREVIEW_FRAME_BYTES) {
+      lampPreview.setFrame(bytes);
+    }
+    frameFailures = 0;
+  } catch {
+    frameFailures += 1;
+  } finally {
+    frameRequestInFlight = false;
+  }
+
+  // Back off when the lamp is unreachable so we do not hammer a dead link.
+  scheduleFramePoll(frameFailures > 3 ? 2500 : 110);
+}
+
+function initPreview(): void {
+  const canvas = document.getElementById("lamp-preview-canvas") as HTMLCanvasElement | null;
+  if (!canvas) {
+    return;
+  }
+
+  try {
+    lampPreview = new LampPreview(canvas);
+  } catch {
+    return;
+  }
+
+  const initialMode = readStoredPreviewMode();
+  lampPreview.setMode(initialMode);
+  syncPreviewModeButtons(initialMode);
+  lampPreview.onModeChange = (mode) => {
+    syncPreviewModeButtons(mode);
+    try {
+      localStorage.setItem(previewModeStorageKey, mode);
+    } catch {
+      // ignore
+    }
+  };
+
+  document.querySelectorAll<HTMLButtonElement>("[data-preview-mode]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const mode = button.dataset.previewMode === "cylinder" ? "cylinder" : "flat";
+      lampPreview?.setMode(mode);
+      lampPreview?.onModeChange?.(mode);
+    });
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      scheduleFramePoll(0);
+    }
+  });
+
+  lampPreview.start();
+  scheduleFramePoll(0);
+}
+
+function renderPerf(status: StatusPayload): void {
+  if (typeof status.fps !== "number") {
+    setText("preview-perf", "—");
+    return;
+  }
+  const avg = status.avgFrameTimeUs;
+  const frameMs = typeof avg === "number" && avg > 0 ? (avg / 1000).toFixed(1) : "?";
+  setText("preview-perf", `${status.fps} fps · ${frameMs} ms`);
+}
+
+/* ===== BRIGHTNESS ===== */
+
+function applyDisplaySettings(settings: DisplaySettingsPayload): void {
+  currentDisplaySettings = settings;
+  const slider = document.getElementById("brightness-slider") as HTMLInputElement | null;
+  if (slider) {
+    slider.max = String(settings.maxBrightness);
+    slider.value = String(settings.brightness);
+  }
+  setText("brightness-value", `${Math.round((settings.brightness / Math.max(1, settings.maxBrightness)) * 100)}%`);
+}
+
+async function loadDisplaySettings(): Promise<void> {
+  try {
+    const response = await fetch("/api/settings/display", { headers: buildApiHeaders() });
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+    applyDisplaySettings((await response.json()) as DisplaySettingsPayload);
+  } catch {
+    setText("brightness-value", "–");
+  }
+}
+
+async function saveBrightness(value: number): Promise<void> {
+  try {
+    const response = await fetch("/api/settings/display", {
+      method: "POST",
+      headers: buildFormHeaders(),
+      body: buildFormBody({ brightness: String(value) }),
+    });
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+    applyDisplaySettings((await response.json()) as DisplaySettingsPayload);
+  } catch {
+    setText("editor-status", "Не удалось изменить яркость: лампа не ответила.");
+  }
+}
+
+function bindBrightnessSlider(): void {
+  const slider = document.getElementById("brightness-slider") as HTMLInputElement | null;
+  if (!slider) {
+    return;
+  }
+  slider.addEventListener("input", () => {
+    const value = Number.parseInt(slider.value, 10);
+    const max = currentDisplaySettings?.maxBrightness ?? Number.parseInt(slider.max, 10) ?? 96;
+    setText("brightness-value", `${Math.round((value / Math.max(1, max)) * 100)}%`);
+    window.clearTimeout(brightnessSaveTimer);
+    brightnessSaveTimer = window.setTimeout(() => {
+      void saveBrightness(value);
+    }, 180);
+  });
+}
+
 void refreshStatus();
 void refreshUpdateState();
 void loadPresetList();
 void loadPlaylistList();
-applySnippet(starterSnippets[0]);
+if (!restoreDraft()) {
+  applySnippet(starterSnippets[0]);
+}
 bindSnippetButtons();
 bindActionButtons();
 decodeShareLink();
@@ -2258,6 +2518,11 @@ bindTimeSettingsControls();
 bindDevScenarioControls();
 bindEditorFocusHints();
 bindSidebarTabs();
+bindEditorKeys();
+bindLiveToggle();
+bindBrightnessSlider();
+initPreview();
+void loadDisplaySettings();
 window.setInterval(() => {
   void refreshStatus();
   void refreshUpdateState();

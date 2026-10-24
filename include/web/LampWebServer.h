@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <vector>
 
 #include <WebServer.h>
 
@@ -30,6 +31,9 @@ class LampWebServer {
   using UpdateChecker = std::function<update::FirmwareReleaseInfo(const std::string& channelOverride)>;
   using UpdateInstaller = std::function<bool(std::string& error)>;
   using TimeStatusGetter = std::function<TimeStatusSnapshot()>;
+  // Fills `out` with the current logical frame: 16 rows (height) × 32 columns (around the
+  // cylinder) × RGB, row-major. Used by the browser preview.
+  using FrameProvider = std::function<void(std::vector<uint8_t>& out)>;
 
   LampWebServer();
 
@@ -45,6 +49,7 @@ class LampWebServer {
                            live::runtime::LiveProgramService* runtimeService);
   void setUpdateCallbacks(UpdateChecker checker, UpdateInstaller installer);
   void setTimeStatusCallback(TimeStatusGetter getter);
+  void setFrameProvider(FrameProvider provider);
 
  private:
   void registerRoutes();
@@ -59,6 +64,9 @@ class LampWebServer {
   void handleGetTimeSettings();
   void handleUpdateTimeSettings();
   void handleTimeStatus();
+  void handleFrame();
+  void handleGetDisplaySettings();
+  void handleUpdateDisplaySettings();
   void handleGetUpdateSettings();
   void handleUpdateSettings();
   void handleCurrentUpdate();
@@ -80,6 +88,8 @@ class LampWebServer {
   UpdateChecker checkUpdates_;
   UpdateInstaller installUpdate_;
   TimeStatusGetter timeStatusGetter_;
+  FrameProvider frameProvider_;
+  std::vector<uint8_t> frameScratch_;
   live::PresetRepository* presetRepository_ = nullptr;
   live::PlaylistRepository* playlistRepository_ = nullptr;
   live::runtime::PlaylistScheduler* playlistScheduler_ = nullptr;

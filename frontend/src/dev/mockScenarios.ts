@@ -85,6 +85,7 @@ export function createMockState(scenarioId: ScenarioId): MockState {
     board: "esp32-c3-supermini",
     networkMode: "ap",
     clockStatus: "Clock: NTP ok",
+    syncStatus: "ntp_synced",
     currentTime: "21:14:08",
     activeEffect: "boot-solid",
   };

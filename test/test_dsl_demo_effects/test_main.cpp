@@ -21,6 +21,11 @@ std::string readFile(const std::string& path) {
 
 void test_demo_effects_all_compile() {
   const char* demoFiles[] = {
+    "resources/demo/comet.lux",
+    "resources/demo/aurora.lux",
+    "resources/demo/noise-fire.lux",
+    "resources/demo/rain.lux",
+    "resources/demo/pulse.lux",
     "resources/demo/nyan-cat.lux",
     "resources/demo/mario.lux",
     "resources/demo/plasma.lux",

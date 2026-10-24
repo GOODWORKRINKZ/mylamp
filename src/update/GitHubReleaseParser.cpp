@@ -1,5 +1,7 @@
 #include "update/GitHubReleaseParser.h"
 
+#include <cstdlib>
+
 #include <ArduinoJson.h>
 
 #include <tuple>
@@ -83,14 +85,18 @@ bool tryParseSemverCore(const std::string& value, int& major, int& minor, int& p
     return false;
   }
 
-  try {
-    major = std::stoi(normalized.substr(0, dot1));
-    minor = std::stoi(normalized.substr(dot1 + 1, dot2 - dot1 - 1));
-    patch = std::stoi(normalized.substr(dot2 + 1));
+  // strtol instead of std::stoi: the firmware is built without C++ exceptions.
+  const auto parseComponent = [](const std::string& text, int& out) {
+    if (text.empty()) return false;
+    char* end = nullptr;
+    const long parsed = std::strtol(text.c_str(), &end, 10);
+    if (end == text.c_str() || *end != '\0' || parsed < 0 || parsed > 100000L) return false;
+    out = static_cast<int>(parsed);
     return true;
-  } catch (...) {
-    return false;
-  }
+  };
+  return parseComponent(normalized.substr(0, dot1), major) &&
+         parseComponent(normalized.substr(dot1 + 1, dot2 - dot1 - 1), minor) &&
+         parseComponent(normalized.substr(dot2 + 1), patch);
 }
 
 bool isNewerStableVersion(const std::string& currentVersion, const std::string& candidateVersion) {

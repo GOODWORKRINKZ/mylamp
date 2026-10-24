@@ -21,6 +21,9 @@ class FrameBuffer {
 
   void clear();
   void fill(Rgb color);
+  /// Multiplies every channel by keep/255. keep=255 leaves the frame untouched,
+  /// smaller values produce motion trails that decay to black.
+  void fade(uint8_t keep);
   void setPixel(int16_t x, int16_t y, Rgb color);
   Rgb getPixel(int16_t x, int16_t y) const;
   Rgb pixelAtIndex(uint16_t index) const;

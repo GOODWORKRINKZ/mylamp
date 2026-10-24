@@ -1,0 +1,15 @@
+[
+  { "id": "comet", "name": "Комета" },
+  { "id": "aurora", "name": "Северное сияние" },
+  { "id": "noise-fire", "name": "Огонь" },
+  { "id": "rain", "name": "Дождь" },
+  { "id": "pulse", "name": "Пульс" },
+  { "id": "plasma", "name": "Плазма" },
+  { "id": "mario", "name": "Марио" },
+  { "id": "nyan-cat", "name": "Нян Кот" },
+  { "id": "snake", "name": "Змейка" },
+  { "id": "starfield", "name": "Звёздное поле" },
+  { "id": "dna", "name": "Спираль ДНК" },
+  { "id": "fire-particles", "name": "Огоньки" },
+  { "id": "scrolling-text", "name": "Бегущая строка" }
+]

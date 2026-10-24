@@ -1,5 +1,7 @@
 #pragma once
 
+#include <stdint.h>
+
 #include <string>
 #include <vector>
 
@@ -37,11 +39,16 @@ class LiveProgramService {
  private:
   bool compileSource(const std::string& source, CompiledProgram& program,
                      std::vector<lamp::live::Diagnostic>& diagnostics) const;
+  void restartEffectClock();
 
   Compiler compiler_;
   Executor executor_;
   CompiledProgram activeProgram_;
   LiveProgramState state_;
+  // `t` in the DSL counts from the moment the effect was (re)started, so every effect
+  // can have an intro and float precision does not degrade with device uptime.
+  mutable bool clockPending_ = true;
+  mutable uint32_t effectStartMs_ = 0;
 };
 
 }  // namespace lamp::live::runtime

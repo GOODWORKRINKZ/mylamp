@@ -6,224 +6,37 @@
 
 #include "AppConfig.h"
 #include "effects/ClockOverlay.h"
+#include "live/runtime/ExpressionEval.h"
+
+#ifdef ESP_PLATFORM
+#include "esp_system.h"
+#else
+#include <cstdlib>
+#endif
 
 namespace lamp::live::runtime {
 
 namespace {
 
-struct EvaluationContext {
-  float timeSeconds = 0.0f;
-  float deltaSeconds = 0.0f;
-  float temperatureC = 0.0f;
-  float humidityPercent = 0.0f;
-  float x = 0.0f;
-  float y = 0.0f;
-  float nx = 0.0f;
-  float ny = 0.0f;
-};
-
-float clampFloat(float value, float minValue, float maxValue) {
-  return std::max(minValue, std::min(maxValue, value));
-}
-
-float smoothstep(float edge0, float edge1, float value) {
-  const float normalized = clampFloat((value - edge0) / (edge1 - edge0), 0.0f, 1.0f);
-  return normalized * normalized * (3.0f - 2.0f * normalized);
-}
-
-
 // Platform-adaptive hardware random
 #ifdef ESP_PLATFORM
-#include "esp_system.h"
 inline uint32_t hwRandom() { return esp_random(); }
 #else
-#include <cstdlib>
-inline uint32_t hwRandom() { return static_cast<uint32_t>(rand()); }
+inline uint32_t hwRandom() {
+  // rand() may only give 15 bits; combine two draws.
+  return (static_cast<uint32_t>(rand()) << 17) ^ static_cast<uint32_t>(rand());
+}
 #endif
 
-float evaluateNode(const std::vector<ExpressionNode>& nodes, int16_t index,
-                   const EvaluationContext& context, int16_t depth = 0,
-                   float* frameRandCache = nullptr) {
-  if (index < 0 || static_cast<size_t>(index) >= nodes.size()) {
-    return 0.0f;
-  }
+// Layers with at least this many shaded pixels precompute their x-only / y-only nodes
+// per column / row (32 + 16 evaluations) instead of per pixel.
+constexpr size_t kAxisCacheThreshold = 24;
 
-  if (depth >= lamp::config::kMaxExpressionDepth) {
-    return 0.0f;
-  }
-
-  const ExpressionNode& node = nodes[static_cast<size_t>(index)];
-  switch (node.op) {
-    case ExpressionOp::kConstant:
-      return node.constant;
-    case ExpressionOp::kTime:
-      return context.timeSeconds;
-    case ExpressionOp::kDeltaTime:
-      return context.deltaSeconds;
-    case ExpressionOp::kTemperature:
-      return context.temperatureC;
-    case ExpressionOp::kHumidity:
-      return context.humidityPercent;
-    case ExpressionOp::kCoordX:
-      return context.x;
-    case ExpressionOp::kCoordY:
-      return context.y;
-    case ExpressionOp::kCoordNx:
-      return context.nx;
-    case ExpressionOp::kCoordNy:
-      return context.ny;
-    case ExpressionOp::kAdd:
-      return evaluateNode(nodes, node.children[0], context, depth + 1, frameRandCache) +
-             evaluateNode(nodes, node.children[1], context, depth + 1, frameRandCache);
-    case ExpressionOp::kSubtract:
-      return evaluateNode(nodes, node.children[0], context, depth + 1, frameRandCache) -
-             evaluateNode(nodes, node.children[1], context, depth + 1, frameRandCache);
-    case ExpressionOp::kMultiply:
-      return evaluateNode(nodes, node.children[0], context, depth + 1, frameRandCache) *
-             evaluateNode(nodes, node.children[1], context, depth + 1, frameRandCache);
-    case ExpressionOp::kDivide: {
-      const float denominator = evaluateNode(nodes, node.children[1], context, depth + 1, frameRandCache);
-      return denominator == 0.0f ? 0.0f : evaluateNode(nodes, node.children[0], context, depth + 1, frameRandCache) / denominator;
-    }
-    case ExpressionOp::kModulo: {
-      const float denominator = evaluateNode(nodes, node.children[1], context, depth + 1, frameRandCache);
-      return denominator == 0.0f ? 0.0f : std::fmod(evaluateNode(nodes, node.children[0], context, depth + 1, frameRandCache), denominator);
-    }
-    case ExpressionOp::kNegate:
-      return -evaluateNode(nodes, node.children[0], context, depth + 1, frameRandCache);
-    case ExpressionOp::kSin:
-      return std::sin(evaluateNode(nodes, node.children[0], context, depth + 1, frameRandCache));
-    case ExpressionOp::kCos:
-      return std::cos(evaluateNode(nodes, node.children[0], context, depth + 1, frameRandCache));
-    case ExpressionOp::kAbs:
-      return std::fabs(evaluateNode(nodes, node.children[0], context, depth + 1, frameRandCache));
-    case ExpressionOp::kMin:
-      return std::min(evaluateNode(nodes, node.children[0], context, depth + 1, frameRandCache),
-                      evaluateNode(nodes, node.children[1], context, depth + 1, frameRandCache));
-    case ExpressionOp::kMax:
-      return std::max(evaluateNode(nodes, node.children[0], context, depth + 1, frameRandCache),
-                      evaluateNode(nodes, node.children[1], context, depth + 1, frameRandCache));
-    case ExpressionOp::kClamp:
-      return clampFloat(evaluateNode(nodes, node.children[0], context, depth + 1, frameRandCache),
-                        evaluateNode(nodes, node.children[1], context, depth + 1, frameRandCache),
-                        evaluateNode(nodes, node.children[2], context, depth + 1, frameRandCache));
-    case ExpressionOp::kMix: {
-      const float a = evaluateNode(nodes, node.children[0], context, depth + 1, frameRandCache);
-      const float b = evaluateNode(nodes, node.children[1], context, depth + 1, frameRandCache);
-      const float factor = evaluateNode(nodes, node.children[2], context, depth + 1, frameRandCache);
-      return a + (b - a) * factor;
-    }
-    case ExpressionOp::kSmoothstep:
-      return smoothstep(evaluateNode(nodes, node.children[0], context, depth + 1, frameRandCache),
-                        evaluateNode(nodes, node.children[1], context, depth + 1, frameRandCache),
-                        evaluateNode(nodes, node.children[2], context, depth + 1, frameRandCache));
-    case ExpressionOp::kRandom: {
-      const float maxVal = evaluateNode(nodes, node.children[0], context, depth + 1, frameRandCache);
-      if (maxVal <= 0.0f) return 0.0f;
-      return (static_cast<float>(hwRandom()) / 4294967295.0f) * maxVal;
-    }
-    case ExpressionOp::kRandf: {
-      if (frameRandCache != nullptr && !std::isnan(frameRandCache[index])) {
-        return frameRandCache[index];
-      }
-      const float maxVal = evaluateNode(nodes, node.children[0], context, depth + 1, frameRandCache);
-      float result = 0.0f;
-      if (maxVal > 0.0f) {
-        result = (static_cast<float>(hwRandom()) / 4294967295.0f) * maxVal;
-      }
-      if (frameRandCache != nullptr) {
-        frameRandCache[index] = result;
-      }
-      return result;
-    }
-    case ExpressionOp::kGt:
-      return evaluateNode(nodes, node.children[0], context, depth + 1, frameRandCache) >
-             evaluateNode(nodes, node.children[1], context, depth + 1, frameRandCache) ? 1.0f : 0.0f;
-    case ExpressionOp::kLt:
-      return evaluateNode(nodes, node.children[0], context, depth + 1, frameRandCache) <
-             evaluateNode(nodes, node.children[1], context, depth + 1, frameRandCache) ? 1.0f : 0.0f;
-    case ExpressionOp::kGte:
-      return evaluateNode(nodes, node.children[0], context, depth + 1, frameRandCache) >=
-             evaluateNode(nodes, node.children[1], context, depth + 1, frameRandCache) ? 1.0f : 0.0f;
-    case ExpressionOp::kLte:
-      return evaluateNode(nodes, node.children[0], context, depth + 1, frameRandCache) <=
-             evaluateNode(nodes, node.children[1], context, depth + 1, frameRandCache) ? 1.0f : 0.0f;
-    case ExpressionOp::kEq: {
-      const float diff = evaluateNode(nodes, node.children[0], context, depth + 1, frameRandCache) -
-                         evaluateNode(nodes, node.children[1], context, depth + 1, frameRandCache);
-      return std::fabs(diff) < 0.00001f ? 1.0f : 0.0f;
-    }
-    case ExpressionOp::kNeq: {
-      const float diff = evaluateNode(nodes, node.children[0], context, depth + 1, frameRandCache) -
-                         evaluateNode(nodes, node.children[1], context, depth + 1, frameRandCache);
-      return std::fabs(diff) >= 0.00001f ? 1.0f : 0.0f;
-    }
-    case ExpressionOp::kAnd: {
-      const float a = evaluateNode(nodes, node.children[0], context, depth + 1, frameRandCache);
-      const float b = evaluateNode(nodes, node.children[1], context, depth + 1, frameRandCache);
-      return (a != 0.0f && b != 0.0f) ? 1.0f : 0.0f;
-    }
-    case ExpressionOp::kNot:
-      return evaluateNode(nodes, node.children[0], context, depth + 1, frameRandCache) == 0.0f ? 1.0f : 0.0f;
-    case ExpressionOp::kIf: {
-      const float cond = evaluateNode(nodes, node.children[0], context, depth + 1, frameRandCache);
-      if (cond != 0.0f) {
-        return evaluateNode(nodes, node.children[1], context, depth + 1, frameRandCache);
-      }
-      return evaluateNode(nodes, node.children[2], context, depth + 1, frameRandCache);
-    }
-  }
-
-  return 0.0f;
-}
-
-lamp::Rgb hsvToRgb(float hueDegrees, float saturation, float value) {
-  const float hue = std::fmod(hueDegrees, 360.0f) / 60.0f;
-  const float chroma = value * saturation;
-  const float x = chroma * (1.0f - std::fabs(std::fmod(hue, 2.0f) - 1.0f));
-  float red = 0.0f;
-  float green = 0.0f;
-  float blue = 0.0f;
-
-  if (hue >= 0.0f && hue < 1.0f) {
-    red = chroma;
-    green = x;
-  } else if (hue < 2.0f) {
-    red = x;
-    green = chroma;
-  } else if (hue < 3.0f) {
-    green = chroma;
-    blue = x;
-  } else if (hue < 4.0f) {
-    green = x;
-    blue = chroma;
-  } else if (hue < 5.0f) {
-    red = x;
-    blue = chroma;
-  } else {
-    red = chroma;
-    blue = x;
-  }
-
-  const float match = value - chroma;
-  return lamp::Rgb{static_cast<uint8_t>(clampFloat((red + match) * 255.0f, 0.0f, 255.0f)),
-                   static_cast<uint8_t>(clampFloat((green + match) * 255.0f, 0.0f, 255.0f)),
-                   static_cast<uint8_t>(clampFloat((blue + match) * 255.0f, 0.0f, 255.0f))};
-}
-
-lamp::Rgb evaluateColor(const CompiledProgram& program, const CompiledColor& color,
-                        const EvaluationContext& context, float* frameRandCache = nullptr) {
-  const float first = evaluateNode(program.expressions, color.channels[0], context, 0, frameRandCache);
-  const float second = evaluateNode(program.expressions, color.channels[1], context, 0, frameRandCache);
-  const float third = evaluateNode(program.expressions, color.channels[2], context, 0, frameRandCache);
-  if (color.model == ColorModel::kHsv) {
-    return hsvToRgb(first, second, third);
-  }
-
-  return lamp::Rgb{static_cast<uint8_t>(clampFloat(first, 0.0f, 255.0f)),
-                   static_cast<uint8_t>(clampFloat(second, 0.0f, 255.0f)),
-                   static_cast<uint8_t>(clampFloat(third, 0.0f, 255.0f))};
-}
+struct RenderItem {
+  float z;
+  uint16_t layerIndex;
+  bool isClock;
+};
 
 lamp::Rgb blendColors(BlendMode blendMode, lamp::Rgb destination, lamp::Rgb source) {
   switch (blendMode) {
@@ -252,165 +65,322 @@ lamp::Rgb blendColors(BlendMode blendMode, lamp::Rgb destination, lamp::Rgb sour
   return source;
 }
 
-lamp::Rgb blendWithAlpha(BlendMode blendMode, lamp::Rgb destination, lamp::Rgb source, float alpha) {
-  lamp::Rgb blended = blendColors(blendMode, destination, source);
-  if (alpha >= 1.0f) return blended;
-  if (alpha <= 0.0f) return destination;
-  return lamp::Rgb{
-      static_cast<uint8_t>(blended.r * alpha + destination.r * (1.0f - alpha)),
-      static_cast<uint8_t>(blended.g * alpha + destination.g * (1.0f - alpha)),
-      static_cast<uint8_t>(blended.b * alpha + destination.b * (1.0f - alpha)),
-  };
+// Integer alpha blend: alpha in 0..256.
+inline uint8_t lerpChannel(uint8_t from, uint8_t to, int alpha256) {
+  return static_cast<uint8_t>(from + ((static_cast<int>(to) - static_cast<int>(from)) * alpha256) / 256);
 }
 
-void renderSpritePixel(const CompiledProgram& program, const CompiledLayer& layer,
-                       const EvaluationContext& baseContext, lamp::FrameBuffer& frameBuffer,
-                       int16_t renderX, int16_t renderY, float* frameRandCache = nullptr) {
-  // XY swap: DSL "x" axis = physical Y (cylinder circumference, wraps),
-  //          DSL "y" axis = physical X (cylinder height, bounded).
-  const int16_t physX = renderY;  // DSL x → physical Y
-  const int16_t physY = renderX;  // DSL y → physical X
-
-  EvaluationContext pixelContext = baseContext;
-  pixelContext.x = static_cast<float>(physX);
-  pixelContext.y = static_cast<float>(physY);
-  pixelContext.nx = static_cast<float>(physX) /
-                    static_cast<float>(lamp::config::kLogicalHeight - 1U);
-  pixelContext.ny = static_cast<float>(physY) /
-                    static_cast<float>(lamp::config::kLogicalWidth - 1U);
-
-  const lamp::Rgb destinationColor = frameBuffer.getPixel(physX, physY);
-  const lamp::Rgb sourceColor = evaluateColor(program, layer.color, pixelContext, frameRandCache);
-  frameBuffer.setPixel(physX, physY, blendColors(layer.blendMode, destinationColor, sourceColor));
+inline int32_t wrapX(int32_t x) {
+  x %= kCanvasWidthInt;
+  return x < 0 ? x + kCanvasWidthInt : x;
 }
+
+// Paints one canvas cell given DSL coordinates (x around the cylinder, y along its height).
+inline void paintCell(lamp::FrameBuffer& frameBuffer, int32_t dslX, int32_t dslY, lamp::Rgb source,
+                      float alpha, BlendMode blendMode) {
+  if (dslY < 0 || dslY >= kCanvasHeightInt || alpha <= 0.0f) {
+    return;
+  }
+  const int16_t physX = static_cast<int16_t>(dslY);
+  const int16_t physY = static_cast<int16_t>(wrapX(dslX));
+  const lamp::Rgb destination = frameBuffer.getPixel(physX, physY);
+  lamp::Rgb result = blendColors(blendMode, destination, source);
+  if (alpha < 1.0f) {
+    const int alpha256 = static_cast<int>(alpha * 256.0f + 0.5f);
+    result = lamp::Rgb{lerpChannel(destination.r, result.r, alpha256), lerpChannel(destination.g, result.g, alpha256),
+                       lerpChannel(destination.b, result.b, alpha256)};
+  }
+  frameBuffer.setPixel(physX, physY, result);
+}
+
+inline void setPixelContext(PixelContext& context, int32_t wrappedX, int32_t dslY) {
+  context.x = static_cast<float>(wrappedX);
+  context.y = static_cast<float>(dslY);
+  context.nx = static_cast<float>(wrappedX) / kCanvasWidth;
+  context.ny = static_cast<float>(dslY) / (kCanvasHeight - 1.0f);
+}
+
+inline float valueAt(const std::vector<float>& values, int16_t index, float fallback) {
+  return index < 0 ? fallback : values[static_cast<size_t>(index)];
+}
+
+// Per-layer shading state: evaluates the nodes that depend on the shaded pixel.
+class LayerShader {
+ public:
+  LayerShader(const CompiledProgram& program, const CompiledLayer& layer, float* values,
+              PixelContext& context, std::vector<float>& xCache, std::vector<float>& yCache,
+              size_t shadedPixels)
+      : program_(program), layer_(layer), values_(values), context_(context), xCache_(xCache), yCache_(yCache) {
+    useCache_ = shadedPixels >= kAxisCacheThreshold && (!layer.xNodes.empty() || !layer.yNodes.empty());
+    if (!useCache_) return;
+
+    xCache_.resize(layer.xNodes.size() * static_cast<size_t>(kCanvasWidthInt));
+    yCache_.resize(layer.yNodes.size() * static_cast<size_t>(kCanvasHeightInt));
+    for (int32_t x = 0; x < kCanvasWidthInt; ++x) {
+      setPixelContext(context_, x, 0);
+      for (size_t i = 0; i < layer.xNodes.size(); ++i) {
+        const int16_t node = layer.xNodes[i];
+        values_[node] = evaluateOp(program.expressions[static_cast<size_t>(node)], values_, context_, hwRandom);
+        xCache_[i * static_cast<size_t>(kCanvasWidthInt) + static_cast<size_t>(x)] = values_[node];
+      }
+    }
+    for (int32_t y = 0; y < kCanvasHeightInt; ++y) {
+      setPixelContext(context_, 0, y);
+      for (size_t i = 0; i < layer.yNodes.size(); ++i) {
+        const int16_t node = layer.yNodes[i];
+        values_[node] = evaluateOp(program.expressions[static_cast<size_t>(node)], values_, context_, hwRandom);
+        yCache_[i * static_cast<size_t>(kCanvasHeightInt) + static_cast<size_t>(y)] = values_[node];
+      }
+    }
+  }
+
+  // Evaluates the layer's per-pixel nodes for canvas cell (x, y); y must be inside the canvas.
+  void shade(int32_t dslX, int32_t dslY) {
+    const int32_t wrapped = wrapX(dslX);
+    setPixelContext(context_, wrapped, dslY);
+    if (useCache_) {
+      for (size_t i = 0; i < layer_.xNodes.size(); ++i) {
+        values_[layer_.xNodes[i]] = xCache_[i * static_cast<size_t>(kCanvasWidthInt) + static_cast<size_t>(wrapped)];
+      }
+      for (size_t i = 0; i < layer_.yNodes.size(); ++i) {
+        values_[layer_.yNodes[i]] = yCache_[i * static_cast<size_t>(kCanvasHeightInt) + static_cast<size_t>(dslY)];
+      }
+    } else {
+      evaluateList(layer_.xNodes);
+      evaluateList(layer_.yNodes);
+    }
+    evaluateList(layer_.pixelNodes);
+  }
+
+ private:
+  void evaluateList(const std::vector<int16_t>& nodes) {
+    for (const int16_t index : nodes) {
+      values_[index] = evaluateOp(program_.expressions[static_cast<size_t>(index)], values_, context_, hwRandom);
+    }
+  }
+
+  const CompiledProgram& program_;
+  const CompiledLayer& layer_;
+  float* values_;
+  PixelContext& context_;
+  std::vector<float>& xCache_;
+  std::vector<float>& yCache_;
+  bool useCache_ = false;
+};
 
 }  // namespace
 
 void Executor::render(const CompiledProgram& program, const ExecutionContext& context,
                       lamp::FrameBuffer& frameBuffer) const {
-  frameBuffer.clear();
+  const std::vector<ExpressionNode>& nodes = program.expressions;
+  values_.resize(nodes.size());
+  float* values = values_.data();
 
-  std::vector<float> frameRandCache(program.expressions.size(), NAN);
+  PixelContext pixelContext;
+  pixelContext.timeSeconds = context.timeSeconds;
+  pixelContext.deltaSeconds = context.deltaSeconds;
+  pixelContext.temperatureC = context.temperatureC;
+  pixelContext.humidityPercent = context.humidityPercent;
 
-  EvaluationContext baseContext;
-  baseContext.timeSeconds = context.timeSeconds;
-  baseContext.deltaSeconds = context.deltaSeconds;
-  baseContext.temperatureC = context.temperatureC;
-  baseContext.humidityPercent = context.humidityPercent;
+  // Frame pass: evaluate every node once. Per-pixel nodes get a provisional value at (0, 0),
+  // which is what layer-level properties (x, y, scale, ...) use.
+  for (size_t index = 0; index < nodes.size(); ++index) {
+    values[index] = evaluateOp(nodes[index], values, pixelContext, hwRandom);
+  }
 
-  // Phase 7: z-sorting with fixed array (no STL vector heap alloc)
-  struct RenderItem {
-    float z;
-    size_t layerIndex;
-    bool isClock;
-  };
-  RenderItem items[65];  // max 64 layers + 1 clock
+  // Canvas: either start from black or keep a faded copy of the previous frame (trails).
+  if (program.canvasConfig.fadeExpression >= 0) {
+    const float fade = clampFloat(values[program.canvasConfig.fadeExpression], 0.0f, 1.0f);
+    frameBuffer.fade(static_cast<uint8_t>(fade * 255.0f + 0.5f));
+  } else {
+    frameBuffer.clear();
+  }
+
+  // Collect visible layers (+ clock) and sort by z. Stable insertion sort keeps declaration
+  // order for equal z values.
+  RenderItem items[kMaxUnrolledLayers + 1];
   size_t itemCount = 0;
 
-  for (size_t i = 0; i < program.layers.size() && itemCount < 64; ++i) {
+  for (size_t i = 0; i < program.layers.size() && itemCount < static_cast<size_t>(kMaxUnrolledLayers); ++i) {
     const CompiledLayer& layer = program.layers[i];
     if (layer.spriteIndex >= program.sprites.size()) continue;
-    const float visible = evaluateNode(program.expressions, layer.visibleExpression,
-                                       baseContext, 0, frameRandCache.data());
-    if (visible <= 0.0f) continue;
-
-    float zVal = 0.0f;
-    if (layer.zExpression >= 0) {
-      zVal = evaluateNode(program.expressions, layer.zExpression, baseContext, 0, frameRandCache.data());
-    }
-    items[itemCount].z = zVal;
-    items[itemCount].layerIndex = i;
+    if (valueAt(values_, layer.visibleExpression, 1.0f) <= 0.0f) continue;
+    items[itemCount].z = valueAt(values_, layer.zExpression, 0.0f);
+    items[itemCount].layerIndex = static_cast<uint16_t>(i);
     items[itemCount].isClock = false;
     ++itemCount;
   }
 
-  // Add clock overlay to render items
-  if (program.clockConfig.enabled && context.clockVisible &&
-      context.clockOverlay != nullptr && !context.currentTime.empty() && itemCount < 65) {
-    float clockZ = 1.0f;
-    if (program.clockConfig.zExpression >= 0) {
-      clockZ = evaluateNode(program.expressions, program.clockConfig.zExpression,
-                            baseContext, 0, frameRandCache.data());
-    }
-    items[itemCount].z = clockZ;
+  if (program.clockConfig.enabled && context.clockVisible && context.clockOverlay != nullptr &&
+      !context.currentTime.empty()) {
+    items[itemCount].z = valueAt(values_, program.clockConfig.zExpression, 1.0f);
     items[itemCount].layerIndex = 0;
     items[itemCount].isClock = true;
     ++itemCount;
   }
 
-  // NOTE: z-sorting sort disabled — causes boot:0xd on ESP32-C3.
-  // Items already ordered by declaration; render in that order.
-  // TODO: investigate why bubble sort on 65-element struct array crashes.
+  for (size_t i = 1; i < itemCount; ++i) {
+    const RenderItem current = items[i];
+    size_t j = i;
+    while (j > 0 && items[j - 1].z > current.z) {
+      items[j] = items[j - 1];
+      --j;
+    }
+    items[j] = current;
+  }
 
-  // Render in z-order
-  for (size_t idx = 0; idx < itemCount; ++idx) {
-    const RenderItem& item = items[idx];
+  for (size_t itemIndex = 0; itemIndex < itemCount; ++itemIndex) {
+    const RenderItem& item = items[itemIndex];
     if (item.isClock) {
-      float alpha = 1.0f;
-      if (program.clockConfig.alphaExpression >= 0) {
-        alpha = evaluateNode(program.expressions, program.clockConfig.alphaExpression,
-                             baseContext, 0, frameRandCache.data());
-        if (alpha < 0.0f) alpha = 0.0f;
-        if (alpha > 1.0f) alpha = 1.0f;
-      }
-      context.clockOverlay->render(context.currentTime, frameBuffer, true,
-                                   context.nowMs,
-                                   context.temperatureC, context.humidityPercent,
-                                   context.sensorAvailable,
+      const float alpha = clampFloat(valueAt(values_, program.clockConfig.alphaExpression, 1.0f), 0.0f, 1.0f);
+      context.clockOverlay->render(context.currentTime, frameBuffer, true, context.nowMs,
+                                   context.temperatureC, context.humidityPercent, context.sensorAvailable,
                                    program.clockConfig.blendMode, alpha);
       continue;
     }
 
     const CompiledLayer& layer = program.layers[item.layerIndex];
-    const int16_t originX = static_cast<int16_t>(std::lround(
-        evaluateNode(program.expressions, layer.xExpression, baseContext, 0, frameRandCache.data())));
-    const int16_t originY = static_cast<int16_t>(std::lround(
-        evaluateNode(program.expressions, layer.yExpression, baseContext, 0, frameRandCache.data())));
-    const int16_t scale = std::max<int16_t>(1, static_cast<int16_t>(std::lround(
-        evaluateNode(program.expressions, layer.scaleExpression, baseContext, 0, frameRandCache.data()))));
-    const float rotationRadians = evaluateNode(program.expressions, layer.rotationExpression, baseContext, 0, frameRandCache.data());
-
     const CompiledSprite& sprite = program.sprites[layer.spriteIndex];
+
+    const float layerX = valueAt(values_, layer.xExpression, 0.0f);
+    const float layerY = valueAt(values_, layer.yExpression, 0.0f);
+    const int32_t scale = std::max<int32_t>(1, static_cast<int32_t>(std::lround(valueAt(values_, layer.scaleExpression, 1.0f))));
+    float rotation = valueAt(values_, layer.rotationExpression, 0.0f);
+    // Keep libm trig on the fast path by reducing the angle first.
+    rotation -= kTwoPi * std::floor(rotation / kTwoPi);
+    const float cosRotation = std::cos(rotation);
+    const float sinRotation = std::sin(rotation);
+
+    const bool alphaPerPixel =
+        layer.alphaExpression >= 0 && nodes[static_cast<size_t>(layer.alphaExpression)].perPixel;
+    const float layerAlpha = alphaPerPixel ? 1.0f : clampFloat(valueAt(values_, layer.alphaExpression, 1.0f), 0.0f, 1.0f);
+    if (layerAlpha <= 0.0f) continue;
+    const bool colorPerPixel = layer.hasPerPixelShading();
+    const lamp::Rgb flatColor = colorPerPixel ? lamp::Rgb{0, 0, 0} : resolveColor(layer.color, values);
+
     const std::vector<CompiledSpritePixel>* framePixels = &sprite.pixels;
     if (!sprite.frames.empty()) {
       int frameIndex = 0;
       if (layer.frameExpression >= 0) {
-        float rawIndex = evaluateNode(program.expressions, layer.frameExpression, baseContext, 0, frameRandCache.data());
-        int numFrames = static_cast<int>(sprite.frames.size());
+        const float rawIndex = values[layer.frameExpression];
+        const int numFrames = static_cast<int>(sprite.frames.size());
         frameIndex = static_cast<int>(std::floor(rawIndex)) % numFrames;
         if (frameIndex < 0) frameIndex += numFrames;
       }
       framePixels = &sprite.frames[static_cast<size_t>(frameIndex)];
     }
 
-    const float centerX = static_cast<float>(originX) + static_cast<float>(sprite.width * scale) * 0.5f;
-    const float centerY = static_cast<float>(originY) + static_cast<float>(sprite.height * scale) * 0.5f;
-    const float cosRotation = std::cos(rotationRadians);
-    const float sinRotation = std::sin(rotationRadians);
+    const size_t shadedPixels = framePixels->size() * static_cast<size_t>(scale) * static_cast<size_t>(scale);
+    LayerShader shader(program, layer, values, pixelContext, xCache_, yCache_, colorPerPixel ? shadedPixels : 0);
+
+    const bool smooth = layer.smooth;
+    const float originX = smooth ? layerX : static_cast<float>(std::lround(layerX));
+    const float originY = smooth ? layerY : static_cast<float>(std::lround(layerY));
+    const float centerX = originX + static_cast<float>(sprite.width * scale) * 0.5f;
+    const float centerY = originY + static_cast<float>(sprite.height * scale) * 0.5f;
+    const bool rotated = rotation != 0.0f;
+
+    if (smooth) {
+      if (smoothCells_.size() != static_cast<size_t>(kCanvasWidthInt * kCanvasHeightInt)) {
+        smoothCells_.assign(static_cast<size_t>(kCanvasWidthInt * kCanvasHeightInt), SmoothCell{});
+      }
+      smoothDirty_.clear();
+    }
 
     for (const CompiledSpritePixel& pixel : *framePixels) {
-      for (int16_t scaledY = 0; scaledY < scale; ++scaledY) {
-        for (int16_t scaledX = 0; scaledX < scale; ++scaledX) {
-          const float pixelCenterX = static_cast<float>(originX + pixel.x * scale + scaledX) + 0.5f;
-          const float pixelCenterY = static_cast<float>(originY + pixel.y * scale + scaledY) + 0.5f;
-          const float offsetX = pixelCenterX - centerX;
-          const float offsetY = pixelCenterY - centerY;
-          const int16_t renderX = static_cast<int16_t>(std::lround(
-              centerX + offsetX * cosRotation - offsetY * sinRotation - 0.5f));
-          const int16_t renderY = static_cast<int16_t>(std::lround(
-              centerY + offsetX * sinRotation + offsetY * cosRotation - 0.5f));
-          if (pixel.hasPixelColor) {
-            const int16_t physX = renderY;
-            const int16_t physY = renderX;
-            const lamp::Rgb destinationColor = frameBuffer.getPixel(physX, physY);
-            const lamp::Rgb sourceColor{pixel.pr, pixel.pg, pixel.pb};
-            frameBuffer.setPixel(physX, physY,
-                                 blendColors(layer.blendMode, destinationColor, sourceColor));
-          } else {
-            renderSpritePixel(program, layer, baseContext, frameBuffer, renderX, renderY, frameRandCache.data());
+      for (int32_t scaledY = 0; scaledY < scale; ++scaledY) {
+        for (int32_t scaledX = 0; scaledX < scale; ++scaledX) {
+          const float pixelCenterX = originX + static_cast<float>(pixel.x * scale + scaledX) + 0.5f;
+          const float pixelCenterY = originY + static_cast<float>(pixel.y * scale + scaledY) + 0.5f;
+          float targetX = pixelCenterX - 0.5f;
+          float targetY = pixelCenterY - 0.5f;
+          if (rotated) {
+            const float offsetX = pixelCenterX - centerX;
+            const float offsetY = pixelCenterY - centerY;
+            targetX = centerX + offsetX * cosRotation - offsetY * sinRotation - 0.5f;
+            targetY = centerY + offsetX * sinRotation + offsetY * cosRotation - 0.5f;
+          }
+
+          if (!smooth) {
+            const int32_t renderX = static_cast<int32_t>(std::lround(targetX));
+            const int32_t renderY = static_cast<int32_t>(std::lround(targetY));
+            if (renderY < 0 || renderY >= kCanvasHeightInt) continue;
+
+            lamp::Rgb source;
+            float alpha = layerAlpha;
+            if (pixel.hasPixelColor) {
+              source = lamp::Rgb{pixel.pr, pixel.pg, pixel.pb};
+              if (alphaPerPixel) {
+                shader.shade(renderX, renderY);
+                alpha = clampFloat(values[layer.alphaExpression], 0.0f, 1.0f);
+              }
+            } else if (colorPerPixel) {
+              shader.shade(renderX, renderY);
+              source = resolveColor(layer.color, values);
+              if (alphaPerPixel) alpha = clampFloat(values[layer.alphaExpression], 0.0f, 1.0f);
+            } else {
+              source = flatColor;
+            }
+            paintCell(frameBuffer, renderX, renderY, source, alpha, layer.blendMode);
+            continue;
+          }
+
+          // Sub-pixel splat: distribute the sprite pixel over its four nearest cells.
+          const float floorX = std::floor(targetX);
+          const float floorY = std::floor(targetY);
+          const float fracX = targetX - floorX;
+          const float fracY = targetY - floorY;
+          const int32_t baseX = static_cast<int32_t>(floorX);
+          const int32_t baseY = static_cast<int32_t>(floorY);
+          const float weights[4] = {(1.0f - fracX) * (1.0f - fracY), fracX * (1.0f - fracY),
+                                    (1.0f - fracX) * fracY, fracX * fracY};
+          for (int corner = 0; corner < 4; ++corner) {
+            const float weight = weights[corner];
+            if (weight < 0.002f) continue;
+            const int32_t cellY = baseY + (corner >> 1);
+            if (cellY < 0 || cellY >= kCanvasHeightInt) continue;
+            const int32_t cellX = wrapX(baseX + (corner & 1));
+            const size_t cellIndex = static_cast<size_t>(cellY * kCanvasWidthInt + cellX);
+            SmoothCell& cell = smoothCells_[cellIndex];
+            if (cell.weight == 0.0f) smoothDirty_.push_back(static_cast<uint16_t>(cellIndex));
+            cell.weight += weight;
+            if (pixel.hasPixelColor) {
+              cell.r += static_cast<float>(pixel.pr) * weight;
+              cell.g += static_cast<float>(pixel.pg) * weight;
+              cell.b += static_cast<float>(pixel.pb) * weight;
+              cell.paletteWeight += weight;
+            }
           }
         }
       }
+    }
+
+    if (!smooth) continue;
+
+    // Composite the accumulated coverage once per touched cell.
+    for (const uint16_t cellIndex : smoothDirty_) {
+      SmoothCell& cell = smoothCells_[cellIndex];
+      const int32_t cellX = cellIndex % kCanvasWidthInt;
+      const int32_t cellY = cellIndex / kCanvasWidthInt;
+      const float totalWeight = cell.weight;
+      const float layerWeight = totalWeight - cell.paletteWeight;
+
+      lamp::Rgb layerColor = flatColor;
+      float alpha = layerAlpha;
+      if (colorPerPixel) {
+        shader.shade(cellX, cellY);
+        layerColor = resolveColor(layer.color, values);
+        if (alphaPerPixel) alpha = clampFloat(values[layer.alphaExpression], 0.0f, 1.0f);
+      }
+
+      const float inv = 1.0f / totalWeight;
+      const lamp::Rgb source{
+          toChannel((cell.r + static_cast<float>(layerColor.r) * layerWeight) * inv),
+          toChannel((cell.g + static_cast<float>(layerColor.g) * layerWeight) * inv),
+          toChannel((cell.b + static_cast<float>(layerColor.b) * layerWeight) * inv),
+      };
+      paintCell(frameBuffer, cellX, cellY, source, std::min(1.0f, totalWeight) * alpha, layer.blendMode);
+      cell = SmoothCell{};
     }
   }
 }

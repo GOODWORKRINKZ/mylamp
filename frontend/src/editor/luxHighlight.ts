@@ -5,15 +5,17 @@
 
 const LUX_KEYWORDS = new Set([
   "effect", "sprite", "text", "layer", "use", "color", "bitmap",
-  "visible", "x", "y", "scale", "rotation", "blend",
-  "for", "frame", "palette", "z",
-  "compute", "let", "while",
+  "visible", "x", "y", "scale", "rotation", "blend", "alpha", "smooth",
+  "for", "frame", "palette", "z", "clock", "canvas", "fade", "enabled",
 ]);
 
 const LUX_FUNCTIONS = new Set([
-  "sin", "cos", "abs", "min", "max", "clamp", "fmod", "step", "smoothstep",
+  "sin", "cos", "abs", "min", "max", "clamp", "fmod", "step", "smoothstep", "ease",
+  "floor", "fract", "sqrt", "pow", "tri", "noise", "dist", "mix",
   "lerp", "rgb", "hsv", "temp", "humidity", "random", "randf", "if",
 ]);
+
+const LUX_CONSTANTS = new Set(["t", "dt", "nx", "ny", "pi", "w", "h"]);
 
 const BLEND_MODES = new Set([
   "normal", "add", "multiply", "screen",
@@ -115,6 +117,8 @@ function tokenizeLine(line: string): string {
         result += `<span class="tok-function">${escapeHtml(word)}</span>`;
       } else if (BLEND_MODES.has(word)) {
         result += `<span class="tok-string">${escapeHtml(word)}</span>`;
+      } else if (LUX_CONSTANTS.has(word)) {
+        result += `<span class="tok-property">${escapeHtml(word)}</span>`;
       } else {
         result += `<span class="tok-name">${escapeHtml(word)}</span>`;
       }
@@ -123,7 +127,7 @@ function tokenizeLine(line: string): string {
     }
 
     // Operators / punctuation
-    if ("=+-*/%(){},".includes(line[i])) {
+    if ("=+-*/%(){},<>!&|".includes(line[i])) {
       result += `<span class="tok-operator">${escapeHtml(line[i])}</span>`;
       i++;
       continue;

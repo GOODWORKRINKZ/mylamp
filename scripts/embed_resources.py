@@ -1,4 +1,5 @@
 import gzip
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -56,7 +57,21 @@ def transform_resource_content(resource_path, binary_content, placeholders):
     return gzip.compress(substituted, mtime=0)
 
 
-def write_header(output_file, dist_dir, placeholders):
+def load_demo_presets(demo_dir):
+    """Factory presets: resources/demo/manifest.json lists id + name, sources come from <id>.lux."""
+    manifest_path = demo_dir / "manifest.json"
+    if not manifest_path.exists():
+        return []
+    presets = []
+    for entry in json.loads(manifest_path.read_text(encoding="utf-8")):
+        source = (demo_dir / f"{entry['id']}.lux").read_text(encoding="utf-8").strip() + "\n"
+        if ')LUX"' in source:
+            raise RuntimeError(f"demo {entry['id']} contains the raw-string terminator")
+        presets.append((entry["id"], entry["name"], source))
+    return presets
+
+
+def write_header(output_file, dist_dir, placeholders, demo_presets=()):
     output_file.parent.mkdir(parents=True, exist_ok=True)
 
     with output_file.open("w", encoding="utf-8") as header:
@@ -71,6 +86,14 @@ def write_header(output_file, dist_dir, placeholders):
 
             header.write(f"const uint8_t {variable_name}[] PROGMEM = {{{to_header_array(binary_content)}}};\n")
             header.write(f"const size_t {variable_name}_len = {len(binary_content)};\n\n")
+
+        # Factory presets seeded into LittleFS on first boot (see seedFactoryPresets in main.cpp).
+        header.write("struct EmbeddedDemoPreset {\n  const char* id;\n  const char* name;\n  const char* source;\n};\n\n")
+        header.write("const EmbeddedDemoPreset kDemoPresets[] = {\n")
+        for preset_id, preset_name, source in demo_presets:
+            header.write(f'  {{"{preset_id}", "{preset_name}", R"LUX({source})LUX"}},\n')
+        header.write("};\n")
+        header.write(f"const size_t kDemoPresetCount = {len(demo_presets)};\n")
 
 
 def main():
@@ -87,8 +110,9 @@ def main():
     }
 
     ensure_frontend_build(frontend_dir, dist_dir)
-    write_header(output_file, dist_dir, placeholders)
-    print(f"Embedded frontend resources generated at {output_file}")
+    demo_presets = load_demo_presets(project_dir / "resources" / "demo")
+    write_header(output_file, dist_dir, placeholders, demo_presets)
+    print(f"Embedded frontend resources generated at {output_file} ({len(demo_presets)} demo presets)")
 
 
 main()

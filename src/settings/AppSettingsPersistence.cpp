@@ -1,5 +1,8 @@
 #include "settings/AppSettingsPersistence.h"
 
+#include <cstdlib>
+#include <string>
+
 namespace lamp::settings {
 
 namespace {
@@ -12,6 +15,7 @@ constexpr char kClockEnabledKey[] = "clock.enabled";
 constexpr char kClockCachedOfflineKey[] = "clock.cached";
 constexpr char kClockTimezoneKey[] = "clock.timezone";
 constexpr char kUpdateChannelKey[] = "update.channel";
+constexpr char kDisplayBrightnessKey[] = "display.bright";
 
 }  // namespace
 
@@ -45,6 +49,9 @@ AppSettings AppSettingsPersistence::load(const ISettingsBackend& backend) const 
   if (backend.getString(kUpdateChannelKey, stringValue)) {
     settings.update.channel = normalizeUpdateChannel(stringValue);
   }
+  if (backend.getString(kDisplayBrightnessKey, stringValue) && !stringValue.empty()) {
+    settings.display.brightness = normalizeBrightness(std::strtol(stringValue.c_str(), nullptr, 10));
+  }
 
   return settings;
 }
@@ -58,6 +65,7 @@ void AppSettingsPersistence::save(const AppSettings& settings, ISettingsBackend&
   backend.putBool(kClockCachedOfflineKey, settings.clock.showCachedTimeWhenOffline);
   backend.putString(kClockTimezoneKey, normalizeTimezone(settings.clock.timezone));
   backend.putString(kUpdateChannelKey, normalizeUpdateChannel(settings.update.channel));
+  backend.putString(kDisplayBrightnessKey, std::to_string(normalizeBrightness(settings.display.brightness)));
 }
 
 const char* AppSettingsPersistence::networkModeToString(network::NetworkMode mode) {

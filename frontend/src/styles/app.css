@@ -392,7 +392,7 @@ button:disabled, .field-stack input:disabled, .field-stack select:disabled {
 /* ===== SIDEBAR ===== */
 .workspace__sidebar {
   display: grid;
-  grid-template-rows: auto 1fr;
+  grid-template-rows: auto auto 1fr;
   min-height: 0;
   border-left: 1px solid var(--line);
   background: rgba(255,250,242,0.7);
@@ -922,6 +922,144 @@ h2 { font-size: 1rem; }
   color: var(--text);
 }
 
+
+/* ===== LAMP PREVIEW ===== */
+.lamp-preview {
+  display: grid;
+  gap: 0.4rem;
+  padding: 0.55rem 0.65rem 0.6rem;
+  background: linear-gradient(180deg, #1b140f 0%, #120d0a 100%);
+  border-bottom: 1px solid rgba(255,228,190,0.1);
+}
+.lamp-preview__header {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.lamp-preview__title {
+  color: rgba(255,220,181,0.6);
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.lamp-preview__perf {
+  flex: 1;
+  color: #ffdcb5;
+  font-family: "IBM Plex Mono", "Fira Code", monospace;
+  font-size: 0.72rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lamp-preview__modes {
+  display: inline-flex;
+  border-radius: 999px;
+  padding: 2px;
+  background: rgba(255,248,236,0.08);
+}
+.lamp-preview__mode {
+  padding: 0.2rem 0.55rem;
+  border-radius: 999px;
+  background: transparent;
+  color: rgba(255,220,181,0.6);
+  font-size: 0.68rem;
+  font-weight: 600;
+}
+.lamp-preview__mode:hover { transform: none; box-shadow: none; color: #ffdcb5; }
+.lamp-preview__mode--active {
+  background: rgba(214,85,47,0.85);
+  color: #fff7f1;
+}
+.lamp-preview__canvas {
+  display: block;
+  width: 100%;
+  aspect-ratio: 2 / 1;
+  border-radius: 10px;
+  background: #0d0a08;
+  box-shadow: inset 0 0 0 1px rgba(255,228,190,0.08);
+  cursor: pointer;
+  touch-action: none;
+}
+
+/* ===== BRIGHTNESS ===== */
+.brightness-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  height: 2.6rem;
+  padding: 0 0.7rem;
+  border-radius: 999px;
+  border: 1px solid rgba(214,85,47,0.18);
+  background: rgba(255,250,242,0.9);
+  color: var(--accent);
+}
+.brightness-control__slider {
+  width: 110px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.brightness-control__value {
+  min-width: 2.2rem;
+  color: var(--text);
+  font-size: 0.78rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+/* ===== LIVE TOGGLE ===== */
+.live-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  cursor: pointer;
+  user-select: none;
+}
+.live-toggle input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+.live-toggle__track {
+  position: relative;
+  width: 34px;
+  height: 20px;
+  border-radius: 999px;
+  background: rgba(56,43,28,0.22);
+  transition: background 150ms ease;
+}
+.live-toggle__knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fffaf2;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.25);
+  transition: transform 150ms ease;
+}
+.live-toggle input:checked + .live-toggle__track {
+  background: var(--accent);
+  box-shadow: 0 0 0 4px rgba(214,85,47,0.18);
+}
+.live-toggle input:checked + .live-toggle__track .live-toggle__knob {
+  transform: translateX(14px);
+}
+.live-toggle input:focus-visible + .live-toggle__track {
+  outline: 2px solid rgba(214,85,47,0.55);
+  outline-offset: 2px;
+}
+.live-toggle__label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+.live-toggle input:checked ~ .live-toggle__label { color: var(--accent); }
+
 /* ===== RESPONSIVE ===== */
 @media (max-width: 860px) {
   .shell { padding: 0.5rem; }
@@ -937,8 +1075,14 @@ h2 { font-size: 1rem; }
   .workspace__sidebar {
     border-left: 0;
     border-top: 1px solid var(--line);
-    max-height: 40vh;
+    max-height: 48vh;
   }
+
+  .brightness-control__slider { width: 80px; }
+  .lamp-preview { padding: 0.4rem 0.5rem; }
+  .lamp-preview__canvas { aspect-ratio: auto; height: 112px; }
+  /* The code must never collapse to zero height on a phone. */
+  .editor-wrap { min-height: 200px; }
 
   .playlist-entry__grid {
     grid-template-columns: 1fr;

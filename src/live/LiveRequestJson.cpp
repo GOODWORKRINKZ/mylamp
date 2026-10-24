@@ -6,7 +6,9 @@ namespace lamp::live {
 
 namespace {
 
-constexpr size_t kLiveRequestJsonCapacity = 2048;
+// Documents are sized from the input: effect sources are a few KB and live on the heap,
+// so a large request never overflows the loop task stack.
+constexpr size_t kJsonSlack = 512;
 
 std::string escapeJson(const std::string& input) {
   std::string output;
@@ -32,7 +34,7 @@ std::string escapeJson(const std::string& input) {
 }  // namespace
 
 bool parseLiveRequestJson(const std::string& json, LiveRequest& request) {
-  StaticJsonDocument<kLiveRequestJsonCapacity> document;
+  DynamicJsonDocument document(json.size() + kJsonSlack);
   if (deserializeJson(document, json) != DeserializationError::Ok) {
     return false;
   }

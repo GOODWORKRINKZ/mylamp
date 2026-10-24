@@ -78,7 +78,12 @@ std::vector<std::string> LittleFsFileStore::list(const std::string& prefix) cons
     return paths;
   }
 
-  File directory = filesystem_.open(prefix.c_str(), FILE_READ);
+  std::string base = prefix;
+  while (base.size() > 1U && base.back() == '/') {
+    base.pop_back();
+  }
+
+  File directory = filesystem_.open(base.c_str(), FILE_READ);
   if (!directory || !directory.isDirectory()) {
     return paths;
   }
@@ -86,7 +91,16 @@ std::vector<std::string> LittleFsFileStore::list(const std::string& prefix) cons
   File entry = directory.openNextFile();
   while (entry) {
     if (!entry.isDirectory()) {
-      paths.push_back(std::string(entry.name()));
+      // Arduino-ESP32 2.x returns the bare file name here (1.x returned the full path);
+      // callers need a path they can open, so always return "<dir>/<name>".
+      std::string name = entry.name();
+      const std::string::size_type slash = name.find_last_of('/');
+      if (slash != std::string::npos) {
+        name = name.substr(slash + 1U);
+      }
+      if (!name.empty()) {
+        paths.push_back(base == "/" ? "/" + name : base + "/" + name);
+      }
     }
     entry = directory.openNextFile();
   }

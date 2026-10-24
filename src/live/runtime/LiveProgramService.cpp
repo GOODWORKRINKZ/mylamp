@@ -22,11 +22,12 @@ bool LiveProgramService::runTemporary(const std::string& source,
     return false;
   }
 
-  activeProgram_ = program;
+  activeProgram_ = std::move(program);
   state_.active = true;
   state_.temporary = true;
   state_.autoplayActive = false;
   state_.activePresetId.clear();
+  restartEffectClock();
   return true;
 }
 
@@ -39,16 +40,18 @@ bool LiveProgramService::activatePreset(const lamp::live::PresetModel& preset,
     return false;
   }
 
-  activeProgram_ = program;
+  activeProgram_ = std::move(program);
   state_.active = true;
   state_.temporary = false;
   state_.activePresetId = preset.id;
+  restartEffectClock();
   return true;
 }
 
 void LiveProgramService::stop() {
   activeProgram_ = CompiledProgram{};
   state_ = LiveProgramState{};
+  restartEffectClock();
 }
 
 void LiveProgramService::setAutoplayActive(bool active) {
@@ -57,6 +60,10 @@ void LiveProgramService::setAutoplayActive(bool active) {
 
 LiveProgramState LiveProgramService::state() const {
   return state_;
+}
+
+void LiveProgramService::restartEffectClock() {
+  clockPending_ = true;
 }
 
 bool LiveProgramService::render(const RuntimeContext& runtimeContext,
@@ -68,8 +75,13 @@ bool LiveProgramService::render(const RuntimeContext& runtimeContext,
     return false;
   }
 
+  if (clockPending_) {
+    effectStartMs_ = runtimeContext.nowMs;
+    clockPending_ = false;
+  }
+
   ExecutionContext context;
-  context.timeSeconds = static_cast<float>(runtimeContext.nowMs) / 1000.0f;
+  context.timeSeconds = static_cast<float>(runtimeContext.nowMs - effectStartMs_) / 1000.0f;
   context.deltaSeconds = static_cast<float>(runtimeContext.deltaMs) / 1000.0f;
   context.temperatureC = runtimeContext.temperatureC;
   context.humidityPercent = runtimeContext.humidityPercent;

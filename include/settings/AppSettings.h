@@ -1,5 +1,7 @@
 #pragma once
 
+#include <stdint.h>
+
 #include <string>
 
 #include "AppConfig.h"
@@ -12,15 +14,28 @@ struct UpdateSettings {
   std::string channel = "stable";
 };
 
+struct DisplaySettings {
+  // Global LED brightness, 1..config::kMaxBrightness.
+  uint8_t brightness = config::kDefaultBrightness;
+};
+
 struct AppSettings {
   network::NetworkSettings network;
   time::ClockSettings clock;
   UpdateSettings update;
+  DisplaySettings display;
 
   AppSettings() {
     network.accessPointName = config::kAccessPointPrefix;
     clock.timezone = config::kTimeZone;
   }
 };
+
+/// Clamps a requested brightness into the range the hardware/power budget allows.
+inline uint8_t normalizeBrightness(long value) {
+  if (value < 1) return 1;
+  if (value > config::kMaxBrightness) return config::kMaxBrightness;
+  return static_cast<uint8_t>(value);
+}
 
 }  // namespace lamp::settings

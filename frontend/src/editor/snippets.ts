@@ -1,3 +1,10 @@
+import auroraSource from "../../../resources/demo/aurora.lux?raw";
+import cometSource from "../../../resources/demo/comet.lux?raw";
+import noiseFireSource from "../../../resources/demo/noise-fire.lux?raw";
+import plasmaSource from "../../../resources/demo/plasma.lux?raw";
+import pulseSource from "../../../resources/demo/pulse.lux?raw";
+import rainSource from "../../../resources/demo/rain.lux?raw";
+
 export type StarterSnippet = {
   id: string;
   name: string;
@@ -5,7 +12,39 @@ export type StarterSnippet = {
   source: string;
 };
 
+// Demo effects live in resources/demo/*.lux so the firmware tests compile exactly
+// the code that the UI offers.
 export const starterSnippets: StarterSnippet[] = [
+  {
+    id: "comet",
+    name: "Комета",
+    description: "Две кометы навстречу, субпиксельное движение и затухающие хвосты.",
+    source: cometSource.trim(),
+  },
+  {
+    id: "aurora",
+    name: "Северное сияние",
+    description: "Занавесы света на шуме, звёзды и плавный вход.",
+    source: auroraSource.trim(),
+  },
+  {
+    id: "noise-fire",
+    name: "Огонь",
+    description: "Пламя без шва на шуме, угольки взлетают и гаснут.",
+    source: noiseFireSource.trim(),
+  },
+  {
+    id: "rain",
+    name: "Дождь",
+    description: "Капли с разной скоростью, следы и всплески у нижнего края.",
+    source: rainSource.trim(),
+  },
+  {
+    id: "pulse",
+    name: "Пульс",
+    description: "Кольца расходятся по цилиндру без шва, сердце бьётся в ритме.",
+    source: pulseSource.trim(),
+  },
   {
     id: "rainbow",
     name: "Радуга",
@@ -49,44 +88,25 @@ sprite rev_strip palette rainbow_pal {
 for k = 0; k < 32; k = k + 1 {
   layer wave_up {
     use fwd_strip
-    color rgb(255, 255, 255)
     x = k
-    y = 4 + 4 * sin(k * 0.19635 + t * 3)
-    visible = 1
+    y = 4 + 4 * sin(k * pi / 16 + t * 3)
+    smooth = 1
     z = 1
   }
   layer wave_down {
     use rev_strip
-    color rgb(255, 255, 255)
     x = k
-    y = 4 - 4 * sin(k * 0.19635 - t * 3)
-    visible = 1
+    y = 4 - 4 * sin(k * pi / 16 - t * 3)
+    smooth = 1
     z = 1
   }
 }`,
   },
   {
-    id: "fire",
-    name: "Огонь",
-    description: "Тёплый пульс с движением вверх.",
-    source: `effect "fire"
-
-sprite flame {
-  bitmap """
-  .#.
-  ###
-  .#.
-  """
-}
-
-layer core {
-  use flame
-  color rgb(255, 120 + 80 * sin(t * 4), 20)
-  x = 12 + sin(t * 3)
-  y = 10 - abs(sin(t * 2))
-  scale = 2
-  visible = 1
-}`,
+    id: "plasma",
+    name: "Плазма",
+    description: "Переливы на sin и cos, частоты кратны 2·pi — без шва.",
+    source: plasmaSource.trim(),
   },
   {
     id: "mario",
@@ -168,68 +188,37 @@ sprite mario palette mario_pal {
 
 layer mario1 {
   use mario
-  x = (t * 5) % 32
+  x = t * 5
   y = 0
   frame = (t * 5) % 3
-  visible = 1
-}`,
-  },
-  {
-    id: "plasma",
-    name: "Плазма",
-    description: "Абстрактные переливы — sin, cos и немного магии.",
-    source: `effect "plasma"
-
-sprite fullscreen {
-  bitmap """
-################################
-################################
-################################
-################################
-################################
-################################
-################################
-################################
-################################
-################################
-################################
-################################
-################################
-################################
-################################
-################################
-"""
-}
-
-layer plasma1 {
-  use fullscreen
-  color hsv(sin(nx * 8 + t) * 30 + cos(ny * 6 + t * 0.7) * 30 + t * 20, 1, 0.5 + 0.5 * sin(nx * 5 + ny * 4 + t))
-  x = 0
-  y = 0
-  scale = 1
-  visible = 1
+  smooth = 1
 }`,
   },
   {
     id: "snake",
     name: "Змейка",
-    description: "Волна из точек — классика LED-анимации.",
+    description: "Волна из точек с плавным движением и свечением.",
     source: `effect "snake"
+
+canvas {
+  fade = 0.6
+}
 
 sprite dot {
   bitmap """
-#
-"""
+  #
+  """
 }
 
 for j = 0; j < 10; j = j + 1 {
   layer seg {
     use dot
-    color hsv(j * 30, 1, 1)
+    color hsv(j * 30 + t * 40, 1, 1)
     x = sin(t * 2 + j * 0.6) * 12 + 16
     y = cos(t * 2 + j * 0.6) * 6 + 8
     scale = 1 + (j % 2)
-    visible = 1
+    smooth = 1
+    blend = add
   }
 }`,
   },

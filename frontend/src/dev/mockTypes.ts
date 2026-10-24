@@ -24,6 +24,16 @@ export type StatusPayload = {
   autoplayEnabled: boolean;
   activePlaylistId: string;
   liveErrorSummary: string;
+  fps?: number;
+  loopUs?: number;
+  avgFrameTimeUs?: number;
+  minFrameTimeUs?: number;
+  maxFrameTimeUs?: number;
+};
+
+export type DisplaySettingsPayload = {
+  brightness: number;
+  maxBrightness: number;
 };
 
 export type LiveDiagnostic = {
@@ -117,6 +127,7 @@ export type MockState = {
   status: StatusPayload;
   networkSettings: NetworkSettingsPayload;
   timeSettings: TimeSettingsPayload;
+  display?: DisplaySettingsPayload;
   presets: PresetPayload[];
   playlists: PlaylistPayload[];
 };

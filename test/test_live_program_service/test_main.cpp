@@ -37,7 +37,8 @@ lamp::Rgb renderPixel(lamp::live::runtime::LiveProgramService& service, uint16_t
   runtimeContext.temperatureC = 22.0f;
   runtimeContext.humidityPercent = 50.0f;
   TEST_ASSERT_TRUE(service.render(runtimeContext, frameBuffer));
-  return frameBuffer.getPixel(static_cast<int16_t>(x), static_cast<int16_t>(y));
+  // FrameBuffer rows follow DSL y (height), columns follow DSL x (around the cylinder).
+  return frameBuffer.getPixel(static_cast<int16_t>(y), static_cast<int16_t>(x));
 }
 
 void test_temporary_run_activates_program_and_renders() {

@@ -27,6 +27,21 @@ std::string trim(const std::string& text) {
   return text.substr(start, end - start + 1);
 }
 
+// Removes a trailing `// comment` that is not inside a quoted string.
+std::string stripComment(const std::string& line) {
+  bool inQuotes = false;
+  for (std::string::size_type i = 0; i + 1 < line.size(); ++i) {
+    if (line[i] == '"') {
+      inQuotes = !inQuotes;
+      continue;
+    }
+    if (!inQuotes && line[i] == '/' && line[i + 1] == '/') {
+      return trim(line.substr(0, i));
+    }
+  }
+  return line;
+}
+
 void appendToken(std::vector<Token>& tokens, TokenType type, const std::string& text, uint32_t line,
                  uint32_t column) {
   Token token;
@@ -66,6 +81,124 @@ bool parseBlockHeader(const std::string& line, const std::string& keyword, std::
   return !name.empty();
 }
 
+// Matches `<keyword> = <expression>` with optional spaces around `=`.
+bool parseProperty(const std::string& line, const char* keyword, std::string& expression,
+                   uint32_t& expressionColumn) {
+  const std::string key(keyword);
+  if (!startsWith(line, key)) return false;
+  std::string::size_type pos = key.size();
+  while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t')) ++pos;
+  if (pos >= line.size() || line[pos] != '=') return false;
+  // Reject `==` so comparisons never masquerade as assignments.
+  if (pos + 1 < line.size() && line[pos + 1] == '=') return false;
+  ++pos;
+  while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t')) ++pos;
+  expression = trim(line.substr(pos));
+  expressionColumn = static_cast<uint32_t>(pos + 1U);
+  return !expression.empty();
+}
+
+bool isBlockOpener(const std::string& trimmed, const char* keyword) {
+  const std::string key(keyword);
+  if (trimmed == key + " {" || trimmed == key + "{") return true;
+  return startsWith(trimmed, key + " ") && trimmed.back() == '{' &&
+         trim(trimmed.substr(key.size(), trimmed.size() - key.size() - 1)).empty();
+}
+
+void tokenizeForHeader(std::vector<Token>& tokens, const std::string& trimmed, uint32_t lineNumber) {
+  appendToken(tokens, TokenType::kKeywordFor, "for", lineNumber, 1U);
+
+  std::string header = trim(trimmed.substr(4));  // after "for "
+  bool hasBrace = false;
+  if (!header.empty() && header.back() == '{') {
+    header = trim(header.substr(0, header.length() - 1));
+    hasBrace = true;
+  }
+
+  std::string::size_type pos = 0;
+  int clauseIndex = 0;
+  std::string loopVarName;
+  while (pos < header.length() && clauseIndex < 3) {
+    const std::string::size_type semi = header.find(';', pos);
+    std::string clause;
+    if (semi == std::string::npos) {
+      clause = trim(header.substr(pos));
+      pos = header.length();
+    } else {
+      clause = trim(header.substr(pos, semi - pos));
+      pos = semi + 1;
+    }
+
+    const uint32_t column = static_cast<uint32_t>(trimmed.find(clause) + 1U);
+
+    if (clauseIndex == 1) {
+      // Condition clause: <var> <op> <bound>. Check two-char operators first.
+      const char* ops[] = {"<=", ">=", "<", ">"};
+      std::string op;
+      std::string::size_type opPos = std::string::npos;
+      for (const char* candidate : ops) {
+        const std::string::size_type found = clause.find(candidate);
+        if (found != std::string::npos) {
+          opPos = found;
+          op = candidate;
+          break;
+        }
+      }
+      if (opPos != std::string::npos) {
+        appendToken(tokens, TokenType::kIdentifier, trim(clause.substr(0, opPos)), lineNumber, column);
+        appendToken(tokens, TokenType::kUnknown, op, lineNumber, column);
+        appendToken(tokens, TokenType::kExpression, trim(clause.substr(opPos + op.length())), lineNumber,
+                    column);
+      } else {
+        appendToken(tokens, TokenType::kUnknown, clause, lineNumber, column);
+      }
+    } else {
+      const std::string::size_type eqPos = clause.find('=');
+      if (eqPos != std::string::npos) {
+        const std::string varName = trim(clause.substr(0, eqPos));
+        const std::string expr = trim(clause.substr(eqPos + 1));
+        if (clauseIndex == 0) loopVarName = varName;
+
+        appendToken(tokens, TokenType::kIdentifier, varName, lineNumber, column);
+        appendToken(tokens, TokenType::kEquals, "=", lineNumber, column);
+
+        bool compoundStep = false;
+        if (clauseIndex == 2 && !loopVarName.empty()) {
+          for (const char* sign : {" + ", " - "}) {
+            const std::string prefix = loopVarName + sign;
+            if (startsWith(expr, prefix)) {
+              // `k = k + N` / `k = k - N` → ident, sign, N
+              appendToken(tokens, TokenType::kIdentifier, loopVarName, lineNumber, column);
+              appendToken(tokens, TokenType::kUnknown, std::string(1, sign[1]), lineNumber, column);
+              appendToken(tokens, TokenType::kExpression, trim(expr.substr(prefix.length())), lineNumber,
+                          column);
+              compoundStep = true;
+              break;
+            }
+          }
+        }
+        if (!compoundStep) {
+          appendToken(tokens, TokenType::kExpression, expr, lineNumber, column);
+        }
+      } else {
+        appendToken(tokens, TokenType::kUnknown, clause, lineNumber, column);
+      }
+    }
+    ++clauseIndex;
+
+    if (semi != std::string::npos) {
+      appendToken(tokens, TokenType::kSemicolon, ";", lineNumber, column);
+    }
+  }
+
+  appendToken(tokens, TokenType::kNewline, "", lineNumber, 1U);
+  if (hasBrace) {
+    appendToken(tokens, TokenType::kLeftBrace, "{", lineNumber,
+                static_cast<uint32_t>(trimmed.find('{') + 1U));
+    appendToken(tokens, TokenType::kNewline, "", lineNumber, 1U);
+  }
+}
+
 }  // namespace
 
 bool Lexer::tokenize(const std::string& source, std::vector<Token>& tokens,
@@ -82,7 +215,7 @@ bool Lexer::tokenize(const std::string& source, std::vector<Token>& tokens,
 
   for (size_t index = 0; index < lines.size(); ++index) {
     const uint32_t lineNumber = static_cast<uint32_t>(index + 1U);
-    const std::string trimmed = trim(lines[index]);
+    const std::string trimmed = stripComment(trim(lines[index]));
     if (trimmed.empty()) {
       appendToken(tokens, TokenType::kNewline, "", lineNumber, 1U);
       continue;
@@ -139,17 +272,17 @@ bool Lexer::tokenize(const std::string& source, std::vector<Token>& tokens,
 
       // Scan ahead to determine sprite style: single-bitmap or multi-frame
       size_t peekIndex = index + 1;
-      while (peekIndex < lines.size() && trim(lines[peekIndex]).empty()) {
+      while (peekIndex < lines.size() && stripComment(trim(lines[peekIndex])).empty()) {
         ++peekIndex;
       }
-      std::string peekLine = (peekIndex < lines.size()) ? trim(lines[peekIndex]) : "";
+      std::string peekLine = (peekIndex < lines.size()) ? stripComment(trim(lines[peekIndex])) : "";
 
       if (startsWith(peekLine, "frame ")) {
         // Multi-frame sprite mode
         int braceDepth = 1;  // We already consumed the opening {
         for (++index; index < lines.size() && braceDepth > 0; ++index) {
           const uint32_t frameLineNumber = static_cast<uint32_t>(index + 1U);
-          const std::string frameTrimmed = trim(lines[index]);
+          const std::string frameTrimmed = stripComment(trim(lines[index]));
           if (frameTrimmed.empty()) {
             appendToken(tokens, TokenType::kNewline, "", frameLineNumber, 1U);
             continue;
@@ -205,14 +338,16 @@ bool Lexer::tokenize(const std::string& source, std::vector<Token>& tokens,
                                                "Неожиданный токен в sprite: " + frameTrimmed));
           return false;
         }
-        // Outer loop ++index will move past the sprite closing }
+        // The for-loop's ++index already moved past the sprite's closing brace;
+        // step back so the outer loop's ++index lands on the next line.
+        --index;
       } else {
         // Single-bitmap path; also handle inline: sprite dot { bitmap """ # """ }
         size_t bp = trimmed.find('{');
         std::string ab = trim(trimmed.substr(bp + 1));
         if (startsWith(ab, "bitmap \"\"\"") && ab.size() > 10) {
-          size_t eq = ab.rfind("\"\"\"", 10);
-          if (eq != std::string::npos) {
+          size_t eq = ab.rfind("\"\"\"", std::string::npos);
+          if (eq != std::string::npos && eq >= 10) {
             appendToken(tokens, TokenType::kKeywordBitmap, "bitmap", lineNumber, 1U);
             appendToken(tokens, TokenType::kMultilineString, trim(ab.substr(10, eq - 10)), lineNumber, 1U);
             appendToken(tokens, TokenType::kNewline, "", lineNumber, 1U);
@@ -224,8 +359,16 @@ bool Lexer::tokenize(const std::string& source, std::vector<Token>& tokens,
       continue;
     }
 
-    if (startsWith(trimmed, "clock {") || trimmed == "clock {") {
+    if (isBlockOpener(trimmed, "clock")) {
       appendToken(tokens, TokenType::kKeywordClock, "clock", lineNumber, 1U);
+      appendToken(tokens, TokenType::kLeftBrace, "{", lineNumber,
+                  static_cast<uint32_t>(trimmed.find('{') + 1U));
+      appendToken(tokens, TokenType::kNewline, "", lineNumber, 1U);
+      continue;
+    }
+
+    if (isBlockOpener(trimmed, "canvas")) {
+      appendToken(tokens, TokenType::kKeywordCanvas, "canvas", lineNumber, 1U);
       appendToken(tokens, TokenType::kLeftBrace, "{", lineNumber,
                   static_cast<uint32_t>(trimmed.find('{') + 1U));
       appendToken(tokens, TokenType::kNewline, "", lineNumber, 1U);
@@ -248,7 +391,7 @@ bool Lexer::tokenize(const std::string& source, std::vector<Token>& tokens,
       // Parse palette body: <char> = <color expr> per line
       for (++index; index < lines.size(); ++index) {
         const uint32_t palLine = static_cast<uint32_t>(index + 1U);
-        const std::string palTrimmed = trim(lines[index]);
+        const std::string palTrimmed = stripComment(trim(lines[index]));
         if (palTrimmed.empty()) {
           appendToken(tokens, TokenType::kNewline, "", palLine, 1U);
           continue;
@@ -259,115 +402,26 @@ bool Lexer::tokenize(const std::string& source, std::vector<Token>& tokens,
           break;
         }
         // Parse: <char> = <expression>
-        if (palTrimmed.length() >= 3 && palTrimmed[1] == ' ' && palTrimmed[2] == '=') {
-          char key = palTrimmed[0];
-          appendToken(tokens, TokenType::kIdentifier, std::string(1, key), palLine,
-                      static_cast<uint32_t>(trimmed.find(key) + 1U));
-          appendToken(tokens, TokenType::kEquals, "=", palLine,
-                      static_cast<uint32_t>(palTrimmed.find('=') + 1U));
-          std::string expr = trim(palTrimmed.substr(3));
+        const std::string::size_type eq = palTrimmed.find('=');
+        if (eq != std::string::npos && eq >= 1) {
+          const std::string key = trim(palTrimmed.substr(0, eq));
+          const std::string expr = trim(palTrimmed.substr(eq + 1));
+          appendToken(tokens, TokenType::kIdentifier, key, palLine, 1U);
+          appendToken(tokens, TokenType::kEquals, "=", palLine, static_cast<uint32_t>(eq + 1U));
           appendToken(tokens, TokenType::kExpression, expr, palLine,
                       static_cast<uint32_t>(palTrimmed.find(expr) + 1U));
           appendToken(tokens, TokenType::kNewline, "", palLine, 1U);
+        } else {
+          diagnostics.push_back(makeDiagnostic(palLine, 1U,
+                                               "Ожидалась запись палитры вида K = rgb(...)"));
+          return false;
         }
       }
-      // Outer loop ++index will move past the palette closing }
       continue;
     }
 
     if (startsWith(trimmed, "for ")) {
-      appendToken(tokens, TokenType::kKeywordFor, "for", lineNumber, 1U);
-
-      // Parse for-header on this line: for i = 0; i < 3; i = i + 1 {
-      std::string header = trim(trimmed.substr(4));  // after "for "
-      // Check if header ends with { — if so, strip it
-      bool hasBrace = false;
-      if (!header.empty() && header.back() == '{') {
-        header = trim(header.substr(0, header.length() - 1));
-        hasBrace = true;
-      }
-
-      // Tokenize the for-header by splitting on semicolons
-      std::string::size_type pos = 0;
-      int clauseIndex = 0;
-      std::string loopVarName;  // Track loop variable for step-clause stripping
-      while (pos < header.length() && clauseIndex < 3) {
-        std::string::size_type semi = header.find(';', pos);
-        std::string clause;
-        if (semi == std::string::npos) {
-          clause = trim(header.substr(pos));
-          pos = header.length();
-        } else {
-          clause = trim(header.substr(pos, semi - pos));
-          pos = semi + 1;
-        }
-
-        // Tokenize each clause
-        std::string::size_type eqPos = clause.find('=');
-        if (eqPos != std::string::npos) {
-          std::string varName = trim(clause.substr(0, eqPos));
-          std::string expr = trim(clause.substr(eqPos + 1));
-          if (clauseIndex == 0) loopVarName = varName;
-
-          if (clauseIndex == 2 && startsWith(expr, loopVarName + " + ")) {
-            // Step clause in form "i = i + N" → emit "i", "=", "i", "+", "N"
-            std::string stepVal = trim(expr.substr(loopVarName.length() + 3));
-            appendToken(tokens, TokenType::kIdentifier, varName, lineNumber,
-                        static_cast<uint32_t>(trimmed.find(varName) + 1U));
-            appendToken(tokens, TokenType::kEquals, "=", lineNumber,
-                        static_cast<uint32_t>(trimmed.find('=') + 1U));
-            appendToken(tokens, TokenType::kIdentifier, loopVarName, lineNumber,
-                        static_cast<uint32_t>(trimmed.find(loopVarName) + 1U));
-            appendToken(tokens, TokenType::kUnknown, "+", lineNumber,
-                        static_cast<uint32_t>(trimmed.find('+') + 1U));
-            appendToken(tokens, TokenType::kExpression, stepVal, lineNumber,
-                        static_cast<uint32_t>(trimmed.find(stepVal) + 1U));
-          } else {
-            appendToken(tokens, TokenType::kIdentifier, varName, lineNumber,
-                        static_cast<uint32_t>(trimmed.find(varName) + 1U));
-            appendToken(tokens, TokenType::kEquals, "=", lineNumber,
-                        static_cast<uint32_t>(trimmed.find('=') + 1U));
-            appendToken(tokens, TokenType::kExpression, expr, lineNumber,
-                        static_cast<uint32_t>(trimmed.find(expr) + 1U));
-          }
-        } else if (clauseIndex == 1) {
-          // Middle clause: loopVar comparisonOp expression
-          std::string op;
-          std::string::size_type opPos = std::string::npos;
-          const char* ops[] = {"<=", ">=", "<", ">"};
-          for (const char* candidate : ops) {
-            std::string::size_type found = clause.find(candidate);
-            if (found != std::string::npos) {
-              opPos = found;
-              op = candidate;
-              break;
-            }
-          }
-          if (opPos != std::string::npos) {
-            std::string leftVar = trim(clause.substr(0, opPos));
-            std::string rightExpr = trim(clause.substr(opPos + op.length()));
-            appendToken(tokens, TokenType::kIdentifier, leftVar, lineNumber,
-                        static_cast<uint32_t>(trimmed.find(leftVar) + 1U));
-            appendToken(tokens, TokenType::kUnknown, op, lineNumber,
-                        static_cast<uint32_t>(trimmed.find(op) + 1U));
-            appendToken(tokens, TokenType::kExpression, rightExpr, lineNumber,
-                        static_cast<uint32_t>(trimmed.find(rightExpr) + 1U));
-          }
-        }
-        ++clauseIndex;
-
-        if (semi != std::string::npos) {
-          appendToken(tokens, TokenType::kSemicolon, ";", lineNumber,
-                      static_cast<uint32_t>(trimmed.find(';') + 1U));
-        }
-      }
-
-      appendToken(tokens, TokenType::kNewline, "", lineNumber, 1U);
-      if (hasBrace) {
-        appendToken(tokens, TokenType::kLeftBrace, "{", lineNumber,
-                    static_cast<uint32_t>(trimmed.find('{') + 1U));
-        appendToken(tokens, TokenType::kNewline, "", lineNumber, 1U);
-      }
+      tokenizeForHeader(tokens, trimmed, lineNumber);
       continue;
     }
 
@@ -433,7 +487,8 @@ bool Lexer::tokenize(const std::string& source, std::vector<Token>& tokens,
     const struct PropertyRule {
       const char* keyword;
       TokenType tokenType;
-    } propertyRules[] = {{"x", TokenType::kKeywordX},       {"y", TokenType::kKeywordY},
+    } propertyRules[] = {{"x", TokenType::kKeywordX},
+                         {"y", TokenType::kKeywordY},
                          {"scale", TokenType::kKeywordScale},
                          {"rotation", TokenType::kKeywordRotation},
                          {"blend", TokenType::kKeywordBlend},
@@ -441,20 +496,22 @@ bool Lexer::tokenize(const std::string& source, std::vector<Token>& tokens,
                          {"frame", TokenType::kKeywordFrame},
                          {"z", TokenType::kKeywordZ},
                          {"enabled", TokenType::kIdentifier},
-                         {"alpha", TokenType::kIdentifier}};
+                         {"alpha", TokenType::kIdentifier},
+                         {"smooth", TokenType::kIdentifier},
+                         {"fade", TokenType::kIdentifier}};
 
     bool matchedProperty = false;
     for (const PropertyRule& rule : propertyRules) {
-      const std::string prefix = std::string(rule.keyword) + " = ";
-      if (!startsWith(trimmed, prefix)) {
+      std::string expression;
+      uint32_t expressionColumn = 1U;
+      if (!parseProperty(trimmed, rule.keyword, expression, expressionColumn)) {
         continue;
       }
 
       appendToken(tokens, rule.tokenType, rule.keyword, lineNumber, 1U);
       appendToken(tokens, TokenType::kEquals, "=", lineNumber,
                   static_cast<uint32_t>(trimmed.find('=') + 1U));
-      appendToken(tokens, TokenType::kExpression, trim(trimmed.substr(prefix.length())), lineNumber,
-                  static_cast<uint32_t>(prefix.length() + 1U));
+      appendToken(tokens, TokenType::kExpression, expression, lineNumber, expressionColumn);
       appendToken(tokens, TokenType::kNewline, "", lineNumber, 1U);
       matchedProperty = true;
       break;

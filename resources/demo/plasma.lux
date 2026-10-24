@@ -1,3 +1,5 @@
+// Плазма: две волны по окружности и высоте. Частоты по x кратны 2*pi,
+// поэтому рисунок замыкается на цилиндре без шва.
 effect "plasma"
 
 sprite fullscreen {
@@ -23,9 +25,7 @@ sprite fullscreen {
 
 layer plasma1 {
   use fullscreen
-  color hsv(sin(nx * 8 + t) * 30 + cos(ny * 6 + t * 0.7) * 30 + t * 20, 1, 0.5 + 0.5 * sin(nx * 5 + ny * 4 + t))
+  color hsv(sin(nx * pi * 4 + t) * 30 + cos(ny * 6 + t * 0.7) * 30 + t * 20, 1, 0.5 + 0.5 * sin(nx * pi * 2 + ny * 4 + t))
   x = 0
   y = 0
-  scale = 1
-  visible = 1
 }

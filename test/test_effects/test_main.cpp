@@ -29,7 +29,7 @@ void test_clock_overlay_renders_binary_columns_for_current_time() {
   lamp::FrameBuffer buffer(layout);
   lamp::effects::ClockOverlay overlay;
 
-  overlay.render("12:34:56", buffer, true);
+  overlay.render("12:34:56", buffer, true, 0U, 0.0f, 0.0f, false);
 
   uint16_t litPixels = 0;
   uint16_t separatorPixels = 0;
@@ -39,7 +39,8 @@ void test_clock_overlay_renders_binary_columns_for_current_time() {
       ++litPixels;
     }
 
-    if (pixel.r == 96 && pixel.g == 180 && pixel.b == 255) {
+    // kSeparatorColor in ClockOverlay.cpp
+    if (pixel.r == 180 && pixel.g == 220 && pixel.b == 255) {
       ++separatorPixels;
     }
   }
@@ -53,8 +54,8 @@ void test_clock_overlay_skips_invalid_time_or_hidden_state() {
   lamp::FrameBuffer buffer(layout);
   lamp::effects::ClockOverlay overlay;
 
-  overlay.render("bad", buffer, true);
-  overlay.render("12:34:56", buffer, false);
+  overlay.render("bad", buffer, true, 0U, 0.0f, 0.0f, false);
+  overlay.render("12:34:56", buffer, false, 0U, 0.0f, 0.0f, false);
 
   for (uint16_t index = 0; index < buffer.size(); ++index) {
     const lamp::Rgb pixel = buffer.pixelAtIndex(index);

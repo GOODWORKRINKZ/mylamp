@@ -25,6 +25,7 @@ enum class TokenType {
   kKeywordFrame,
   kKeywordPalette,
   kKeywordClock,
+  kKeywordCanvas,
   kIdentifier,
   kString,
   kMultilineString,

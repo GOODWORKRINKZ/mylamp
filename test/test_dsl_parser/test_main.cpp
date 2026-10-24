@@ -296,6 +296,61 @@ void test_parser_rejects_for_loop_with_non_integer_bounds() {
       static_cast<int>(diagnostics[0].message.find("должны быть целыми числами")));
 }
 
+
+void test_parser_reads_canvas_alpha_smooth_and_lte_loop() {
+  const std::string source =
+      "effect \"extras\"\n"
+      "canvas {\n"
+      "  fade = 0.9\n"
+      "}\n"
+      "sprite dot {\n"
+      "  bitmap \"\"\"\n"
+      "  #\n"
+      "  \"\"\"\n"
+      "}\n"
+      "for k = 0; k <= 3; k = k + 2 {\n"
+      "  layer s {\n"
+      "    use dot\n"
+      "    alpha = 0.5 + k\n"
+      "    smooth = 1\n"
+      "  }\n"
+      "}\n"
+      "layer solo {\n"
+      "  use dot\n"
+      "  alpha = ease(t)\n"
+      "}\n";
+
+  lamp::live::dsl::Program program;
+  std::vector<lamp::live::Diagnostic> diagnostics;
+  const bool parsed = lamp::live::dsl::parseProgram(source, program, diagnostics);
+
+  TEST_ASSERT_TRUE(parsed);
+  TEST_ASSERT_EQUAL_UINT32(0U, static_cast<uint32_t>(diagnostics.size()));
+  TEST_ASSERT_TRUE(program.canvasBlock->hasBlock);
+  TEST_ASSERT_EQUAL_STRING("0.9", program.canvasBlock->fadeExpression.c_str());
+  TEST_ASSERT_EQUAL_STRING("<=", program.forLoops[0].comparisonOperator.c_str());
+  TEST_ASSERT_EQUAL_STRING("2", program.forLoops[0].stepExpression.c_str());
+  TEST_ASSERT_EQUAL_STRING("0.5 + k", program.forLoops[0].body[0].alphaExpression.c_str());
+  TEST_ASSERT_EQUAL_STRING("1", program.forLoops[0].body[0].smoothExpression.c_str());
+  TEST_ASSERT_EQUAL_STRING("ease(t)", program.layers[0].alphaExpression.c_str());
+}
+
+void test_parser_rejects_unknown_canvas_property() {
+  const std::string source =
+      "effect \"bad_canvas\"\n"
+      "canvas {\n"
+      "  blur = 1\n"
+      "}\n";
+
+  lamp::live::dsl::Program program;
+  std::vector<lamp::live::Diagnostic> diagnostics;
+  const bool parsed = lamp::live::dsl::parseProgram(source, program, diagnostics);
+
+  TEST_ASSERT_FALSE(parsed);
+  TEST_ASSERT_TRUE(diagnostics.size() >= 1U);
+  TEST_ASSERT_EQUAL_UINT32(3U, diagnostics[0].line);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -311,5 +366,7 @@ int main(int argc, char** argv) {
   RUN_TEST(test_parser_parses_layer_with_frame_expression);
   RUN_TEST(test_parser_rejects_for_loop_with_reserved_variable);
   RUN_TEST(test_parser_rejects_for_loop_with_non_integer_bounds);
+  RUN_TEST(test_parser_reads_canvas_alpha_smooth_and_lte_loop);
+  RUN_TEST(test_parser_rejects_unknown_canvas_property);
   return UNITY_END();
 }

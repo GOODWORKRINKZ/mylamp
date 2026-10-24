@@ -6,7 +6,8 @@ namespace lamp::live {
 
 namespace {
 
-constexpr size_t kPresetJsonCapacity = 2048;
+// Capacity follows the payload: the source text dominates, metadata is small.
+constexpr size_t kPresetJsonSlack = 768;
 
 bool readRequiredString(JsonVariantConst variant, std::string& output) {
   if (!variant.is<const char*>()) {
@@ -20,7 +21,11 @@ bool readRequiredString(JsonVariantConst variant, std::string& output) {
 }  // namespace
 
 std::string buildPresetJson(const PresetModel& preset) {
-  StaticJsonDocument<kPresetJsonCapacity> document;
+  size_t capacity = preset.source.size() + preset.id.size() + preset.name.size() + kPresetJsonSlack;
+  for (const std::string& tag : preset.tags) {
+    capacity += tag.size() + 16;
+  }
+  DynamicJsonDocument document(capacity);
   document["id"] = preset.id;
   document["name"] = preset.name;
   document["source"] = preset.source;
@@ -41,7 +46,7 @@ std::string buildPresetJson(const PresetModel& preset) {
 }
 
 bool parsePresetJson(const std::string& json, PresetModel& preset) {
-  StaticJsonDocument<kPresetJsonCapacity> document;
+  DynamicJsonDocument document(json.size() + kPresetJsonSlack);
   if (deserializeJson(document, json) != DeserializationError::Ok) {
     return false;
   }

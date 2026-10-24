@@ -84,6 +84,15 @@ std::string buildUpdateSettingsJson(const lamp::settings::AppSettings& settings)
   return json;
 }
 
+std::string buildDisplaySettingsJson(const lamp::settings::AppSettings& settings) {
+  std::string json = "{\"brightness\":";
+  json += std::to_string(static_cast<int>(settings.display.brightness));
+  json += ",\"maxBrightness\":";
+  json += std::to_string(static_cast<int>(lamp::config::kMaxBrightness));
+  json += "}";
+  return json;
+}
+
 std::string buildCurrentUpdateJson(const StatusSnapshot& snapshot) {
   std::string json = "{";
   json += "\"version\":\"" + escapeJsonValue(snapshot.version) + "\",";
@@ -157,6 +166,10 @@ void LampWebServer::setTimeStatusCallback(TimeStatusGetter getter) {
   timeStatusGetter_ = getter;
 }
 
+void LampWebServer::setFrameProvider(FrameProvider provider) {
+  frameProvider_ = provider;
+}
+
 void LampWebServer::registerRoutes() {
   server_.on("/", [this]() { handleRoot(); });
   server_.on("/favicon.svg", [this]() { handleFavicon(); });
@@ -168,6 +181,9 @@ void LampWebServer::registerRoutes() {
   server_.on("/api/settings/time", HTTP_GET, [this]() { handleGetTimeSettings(); });
   server_.on("/api/settings/time", HTTP_POST, [this]() { handleUpdateTimeSettings(); });
   server_.on("/api/time", HTTP_GET, [this]() { handleTimeStatus(); });
+  server_.on("/api/frame", HTTP_GET, [this]() { handleFrame(); });
+  server_.on("/api/settings/display", HTTP_GET, [this]() { handleGetDisplaySettings(); });
+  server_.on("/api/settings/display", HTTP_POST, [this]() { handleUpdateDisplaySettings(); });
   server_.on("/api/update/current", HTTP_GET, [this]() { handleCurrentUpdate(); });
   server_.on("/api/update/check", HTTP_POST, [this]() { handleCheckUpdates(); });
   server_.on("/api/update/install", HTTP_POST, [this]() { handleInstallUpdate(); });
@@ -280,6 +296,46 @@ void LampWebServer::handleTimeStatus() {
 
   const TimeStatusSnapshot snapshot = timeStatusGetter_();
   server_.send(200, "application/json", buildTimeStatusJson(snapshot).c_str());
+}
+
+void LampWebServer::handleFrame() {
+  if (!frameProvider_) {
+    server_.send(503, "application/json", "{\"error\":\"frame unavailable\"}");
+    return;
+  }
+
+  frameScratch_.clear();
+  frameProvider_(frameScratch_);
+  server_.sendHeader("Cache-Control", "no-store");
+  server_.send_P(200, "application/octet-stream",
+                 reinterpret_cast<const char*>(frameScratch_.data()), frameScratch_.size());
+}
+
+void LampWebServer::handleGetDisplaySettings() {
+  if (!getSettings_) {
+    server_.send(500, "application/json", "{\"error\":\"settings unavailable\"}");
+    return;
+  }
+
+  server_.send(200, "application/json", buildDisplaySettingsJson(getSettings_()).c_str());
+}
+
+void LampWebServer::handleUpdateDisplaySettings() {
+  if (!getSettings_ || !saveSettings_) {
+    server_.send(500, "application/json", "{\"error\":\"settings unavailable\"}");
+    return;
+  }
+
+  const String raw = server_.arg("brightness");
+  if (raw.length() == 0) {
+    server_.send(400, "application/json", "{\"error\":\"brightness is required\"}");
+    return;
+  }
+
+  settings::AppSettings settings = getSettings_();
+  settings.display.brightness = settings::normalizeBrightness(raw.toInt());
+  saveSettings_(settings);
+  server_.send(200, "application/json", buildDisplaySettingsJson(settings).c_str());
 }
 
 void LampWebServer::handleGetUpdateSettings() {

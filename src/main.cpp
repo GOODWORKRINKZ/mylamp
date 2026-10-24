@@ -11,6 +11,7 @@
 #include "effects/EffectContext.h"
 #include "effects/EffectRegistry.h"
 #include "effects/SolidColorEffect.h"
+#include "embedded_resources.h"
 #include "live/PlaylistRepository.h"
 #include "live/runtime/LiveProgramService.h"
 #include "live/runtime/PlaylistScheduler.h"
@@ -158,6 +159,20 @@ void renderOverlayPass(unsigned long nowMs) {
                         g_sensorState.available);
 }
 
+// Serialises the logical canvas for the browser preview: rows = height (physical X),
+// columns = circumference (physical Y), 3 bytes per pixel.
+void captureLogicalFrame(std::vector<uint8_t>& out) {
+  out.reserve(static_cast<size_t>(lamp::config::kPixelCount) * 3U);
+  for (int16_t row = 0; row < lamp::config::kLogicalWidth; ++row) {
+    for (int16_t col = 0; col < lamp::config::kLogicalHeight; ++col) {
+      const lamp::Rgb pixel = g_frameBuffer.getPixel(row, col);
+      out.push_back(pixel.r);
+      out.push_back(pixel.g);
+      out.push_back(pixel.b);
+    }
+  }
+}
+
 void commitFrame() {
   for (uint16_t i = 0; i < lamp::config::kPixelCount; ++i) {
     const lamp::Rgb src = g_frameBuffer.pixelAtIndex(i);
@@ -176,7 +191,9 @@ void seedFactoryPresets();
 
 void initializeFileSystem() {
   g_fileStore.setReady(false);
-  g_fileSystemReady = LittleFS.begin(true);
+  // The data partition is labelled "littlefs" in partitions_ota.csv; the Arduino default
+  // label is "spiffs", which silently left the lamp without persistent storage.
+  g_fileSystemReady = LittleFS.begin(true, "/littlefs", 10, "littlefs");
   if (!g_fileSystemReady) {
     Serial.println("filesystem: mount failed");
     return;
@@ -211,78 +228,9 @@ void seedFactoryPresets() {
   const std::vector<std::string> existing = g_fileStore.list(lamp::storage::kPresetsDirectory);
   if (!existing.empty()) return;
 
-  struct DemoEntry { const char* id; const char* name; const char* source; };
-  const DemoEntry demos[] = {
-    {"nyan-cat", "Нян Кот",
-     "effect \"nyan_cat\"\n"
-     "sprite cat {\n"
-     "  frame walk1 { bitmap \"\"\"\n.....##....\n....####...\n...######..\n..########.\n.##########\n##.##.##.##\n############\n.##......##\n.##########\n..########.\n\"\"\" }\n"
-     "  frame walk2 { bitmap \"\"\"\n.....##....\n....####...\n...######..\n..########.\n.##########\n##.##.##.##\n############\n.##########\n.##......##\n..########.\n\"\"\" }\n"
-     "  frame walk3 { bitmap \"\"\"\n.....##....\n....####...\n...######..\n..########.\n.##########\n##.##.##.##\n############\n..########.\n.##########\n.##......##\n\"\"\" }\n"
-     "  frame walk4 { bitmap \"\"\"\n.....##....\n....####...\n...######..\n..########.\n.##########\n##.##.##.##\n############\n....######.\n..########.\n.##......##\n\"\"\" }\n"
-     "}\n"
-     "layer bg {\n"
-     "  use cat\n"
-     "  color hsv(nx * 30 + t * 50 + ny * 10, 1, 0.5 + 0.3 * sin(t + nx * 2))\n"
-     "  x = (t * 8) % 32\n  y = 3\n  scale = 1\n  frame = (t * 4) % 4\n  visible = 1\n"
-     "}\n"},
-    {"mario", "Марио",
-     "effect \"mario\"\n"
-     "sprite mario {\n"
-     "  frame walk1 { bitmap \"\"\"\n....##....\n...####...\n...####...\n....##....\n...####...\n..######..\n.##.##.##.\n.##.##.##.\n....##....\n...##.##..\n..##..##..\n\"\"\" }\n"
-     "  frame walk2 { bitmap \"\"\"\n....##....\n...####...\n...####...\n....##....\n...####...\n..######..\n.##.##.##.\n.##.##.##.\n....##....\n...##.##..\n.##....##.\n\"\"\" }\n"
-     "  frame walk3 { bitmap \"\"\"\n....##....\n...####...\n...####...\n....##....\n...####...\n..######..\n.##.##.##.\n.##.##.##.\n....##....\n..##.##...\n##......##\n\"\"\" }\n"
-     "}\n"
-     "layer mario1 {\n"
-     "  use mario\n  color rgb(255, 50, 30)\n  x = (t * 6) % 32\n  y = 2\n  scale = 1\n  frame = (t * 6) % 3\n  visible = 1\n"
-     "}\n"},
-    {"plasma", "Плазма",
-     "effect \"plasma\"\n"
-     "sprite fullscreen { bitmap \"\"\"\n################################\n################################\n################################\n################################\n################################\n################################\n################################\n################################\n################################\n################################\n################################\n################################\n################################\n################################\n################################\n################################\n\"\"\" }\n"
-     "layer plasma1 {\n"
-     "  use fullscreen\n  color hsv(sin(nx * 8 + t) * 30 + cos(ny * 6 + t * 0.7) * 30 + t * 20, 1, 0.5 + 0.5 * sin(nx * 5 + ny * 4 + t))\n"
-     "  x = 0\n  y = 0\n  scale = 1\n  visible = 1\n"
-     "}\n"},
-    {"scrolling-text", "Бегущая строка",
-     R"RAW(effect "scrolling_text"
-text msg "MYLAMP "
-layer scroller {
-  use msg
-  color rgb(255, 200, 50)
-  x = (t * 6) % 32
-  y = 5
-  scale = 1
-  visible = 1
-}
-)RAW"},
-    {"snake", "Змейка",
-     "effect \"snake\"\n"
-     "sprite dot { bitmap \"\"\"\n#\n\"\"\" }\n"
-     "for j = 0; j < 10; j = j + 1 {\n"
-     "  layer seg {\n    use dot\n    color hsv(j * 30, 1, 1)\n    x = sin(t * 2 + j * 0.6) * 12 + 16\n    y = cos(t * 2 + j * 0.6) * 6 + 8\n    scale = 1 + (j % 2)\n    visible = 1\n  }\n"
-     "}\n"},
-    {"fire-particles", "Огоньки",
-     "effect \"fire_particles\"\n"
-     "sprite dot { bitmap \"\"\"\n#\n\"\"\" }\n"
-     "for j = 0; j < 12; j = j + 1 {\n"
-     "  layer p {\n    use dot\n    color hsv(15 + j * 2, 1, 1 - j * 0.08)\n    x = sin(j * 2.7 + t) * 3 + 8\n    y = (t * 3 + j * 2) % 32\n    scale = 1 + (j % 2)\n    blend = add\n    visible = 1\n  }\n"
-     "}\n"},
-    {"starfield", "Звёздное поле",
-     "effect \"starfield\"\n"
-     "sprite dot { bitmap \"\"\"\n#\n\"\"\" }\n"
-     "for j = 0; j < 20; j = j + 1 {\n"
-     "  layer s {\n    use dot\n    color rgb(200 + 55 * sin(t + j), 200 + 55 * cos(t + j * 0.7), 255)\n    x = (j * 7 + 3) % 16\n    y = (t * (3 + j % 4) + j * 11) % 32\n    scale = 1\n    blend = add\n    visible = 1\n  }\n"
-     "}\n"},
-    {"dna", "Спираль ДНК",
-     "effect \"dna\"\n"
-     "sprite dot { bitmap \"\"\"\n#\n\"\"\" }\n"
-     "for j = 0; j < 16; j = j + 1 {\n"
-     "  layer h1 {\n    use dot\n    color rgb(80, 200, 255)\n    x = 8 + sin(t * 2 + j * 0.4) * 6\n    y = j * 2\n    scale = 1\n    visible = 1\n  }\n"
-     "  layer h2 {\n    use dot\n    color rgb(255, 80, 120)\n    x = 8 + sin(t * 2 + j * 0.4 + 3.1415) * 6\n    y = j * 2\n    scale = 1\n    visible = 1\n  }\n"
-     "}\n"},
-  };
-
-  for (const DemoEntry& demo : demos) {
+  // Sources come from resources/demo/*.lux (see scripts/embed_resources.py).
+  for (size_t demoIndex = 0; demoIndex < kDemoPresetCount; ++demoIndex) {
+    const EmbeddedDemoPreset& demo = kDemoPresets[demoIndex];
     lamp::live::PresetModel preset;
     preset.id = demo.id;
     preset.name = demo.name;
@@ -420,6 +368,7 @@ void saveAndApplySettings(const lamp::settings::AppSettings& settings) {
   if (!lamp::settings::saveSettingsIfReady(g_settings, g_settingsBackend)) {
     Serial.println("settings: save skipped because NVS backend is unavailable");
   }
+  FastLED.setBrightness(lamp::settings::normalizeBrightness(g_settings.display.brightness));
   g_timeState = g_timePlanner.plan(g_settings.clock, g_networkState, g_timeSource.hasValidTime());
   g_runtimeTimeState = g_timeRuntimeService.refresh(g_settings.clock, g_timeState, g_timeSource);
   g_webServer.setStatusSnapshot(buildStatusSnapshot());
@@ -514,7 +463,9 @@ void setup() {
   } else {
     lamp::settings::loadSettingsIfReady(g_settingsBackend, g_settings);
   }
+  FastLED.setBrightness(lamp::settings::normalizeBrightness(g_settings.display.brightness));
   g_webServer.setSettingsCallbacks(getCurrentSettings, saveAndApplySettings);
+  g_webServer.setFrameProvider(captureLogicalFrame);
   g_webServer.setUpdateCallbacks(checkForFirmwareUpdates, installFirmwareUpdate);
   g_webServer.setTimeStatusCallback(buildTimeStatusSnapshot);
   g_webServer.setPresetServices(&g_presetRepository, &g_liveProgramService);

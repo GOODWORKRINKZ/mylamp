@@ -8,7 +8,7 @@ namespace lamp::web {
 
 namespace {
 
-constexpr size_t kPresetRequestCapacity = 2048;
+constexpr size_t kPresetRequestCapacity = 768;  // slack on top of the body size
 constexpr size_t kPresetListCapacity = 4096;
 
 PresetApiResponse makeJsonResponse(int statusCode, const std::string& body) {
@@ -38,7 +38,8 @@ bool readRequiredString(JsonObjectConst root, const char* key, std::string& outp
 
 bool parsePresetUpsertBody(const std::string& presetId, const std::string& body,
                           lamp::live::PresetModel& preset) {
-  StaticJsonDocument<kPresetRequestCapacity> document;
+  // Sized from the payload (heap): effect sources are several KB and must not sit on the stack.
+  DynamicJsonDocument document(body.size() + kPresetRequestCapacity);
   if (deserializeJson(document, body) != DeserializationError::Ok) {
     return false;
   }

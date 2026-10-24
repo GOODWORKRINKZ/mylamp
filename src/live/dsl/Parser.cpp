@@ -23,13 +23,23 @@ class ParserState {
  public:
   explicit ParserState(const std::vector<Token>& tokens) : tokens_(tokens) {}
 
-  const Token& current() const { return tokens_[index_]; }
+  const Token& current() const {
+    if (index_ >= tokens_.size()) {
+      static const Token kEof = [] {
+        Token token;
+        token.type = TokenType::kEof;
+        return token;
+      }();
+      return kEof;
+    }
+    return tokens_[index_];
+  }
 
   bool match(TokenType type) {
     if (current().type != type) {
       return false;
     }
-    ++index_;
+    if (index_ < tokens_.size()) ++index_;
     return true;
   }
 
@@ -81,7 +91,6 @@ bool parseSprite(ParserState& state, Program& program,
 
   // Detect sprite style: single-bitmap (kKeywordBitmap) or multi-frame (kKeywordFrame)
   if (state.current().type == TokenType::kKeywordFrame) {
-    // Multi-frame sprite mode
     while (state.current().type == TokenType::kKeywordFrame) {
       state.match(TokenType::kKeywordFrame);
       Token frameName = state.current();
@@ -109,9 +118,7 @@ bool parseSprite(ParserState& state, Program& program,
       sprite.frames.push_back(frame);
       skipNewlines(state);
     }
-    // sprite.bitmap stays empty — frames vector drives rendering
   } else {
-    // Single-bitmap path (backward compat, D-04)
     if (!state.expect(TokenType::kKeywordBitmap, "Ожидалось свойство bitmap", diagnostics)) {
       return false;
     }
@@ -152,20 +159,22 @@ bool parseText(ParserState& state, Program& program,
   return true;
 }
 
-bool parseLayer(ParserState& state, Program& program,
-                std::vector<lamp::live::Diagnostic>& diagnostics) {
+// Parses `name { ...properties... }` after the `layer` keyword. Shared by top-level
+// layers and for-loop bodies so both accept exactly the same property set.
+bool parseLayerDeclaration(ParserState& state, LayerDeclaration& layer,
+                           std::vector<lamp::live::Diagnostic>& diagnostics) {
   Token nameToken = state.current();
   if (!state.expect(TokenType::kIdentifier, "Ожидалось имя layer", diagnostics) ||
       !state.expect(TokenType::kLeftBrace, "Ожидался символ { после layer", diagnostics)) {
     return false;
   }
 
-  LayerDeclaration layer;
   layer.name = nameToken.text;
   skipNewlines(state);
 
   while (state.current().type != TokenType::kRightBrace && state.current().type != TokenType::kEof) {
-    switch (state.current().type) {
+    const Token propertyToken = state.current();
+    switch (propertyToken.type) {
       case TokenType::kKeywordUse: {
         state.match(TokenType::kKeywordUse);
         Token valueToken = state.current();
@@ -173,6 +182,7 @@ bool parseLayer(ParserState& state, Program& program,
           return false;
         }
         layer.spriteName = valueToken.text;
+        layer.useLine = valueToken.line;
         break;
       }
       case TokenType::kKeywordColor: {
@@ -192,9 +202,16 @@ bool parseLayer(ParserState& state, Program& program,
       case TokenType::kKeywordBlend:
       case TokenType::kKeywordVisible:
       case TokenType::kKeywordFrame:
-      case TokenType::kKeywordZ: {
-        const TokenType propertyType = state.current().type;
-        state.match(propertyType);
+      case TokenType::kKeywordZ:
+      case TokenType::kIdentifier: {
+        if (propertyToken.type == TokenType::kIdentifier && propertyToken.text != "alpha" &&
+            propertyToken.text != "smooth") {
+          diagnostics.push_back(makeDiagnostic(propertyToken.line, propertyToken.column,
+                                               "Свойство слоя не поддерживается в v1: " +
+                                                   propertyToken.text));
+          return false;
+        }
+        state.match(propertyToken.type);
         if (!state.expect(TokenType::kEquals, "Ожидался символ =", diagnostics)) {
           return false;
         }
@@ -203,40 +220,58 @@ bool parseLayer(ParserState& state, Program& program,
           return false;
         }
 
-        if (propertyType == TokenType::kKeywordX) {
-          layer.xExpression = valueToken.text;
-          layer.xLine = valueToken.line;
-        } else if (propertyType == TokenType::kKeywordY) {
-          layer.yExpression = valueToken.text;
-          layer.yLine = valueToken.line;
-        } else if (propertyType == TokenType::kKeywordScale) {
-          layer.scaleExpression = valueToken.text;
-          layer.scaleLine = valueToken.line;
-        } else if (propertyType == TokenType::kKeywordRotation) {
-          layer.rotationExpression = valueToken.text;
-          layer.rotationLine = valueToken.line;
-        } else if (propertyType == TokenType::kKeywordBlend) {
-          layer.blendMode = valueToken.text;
-          layer.blendLine = valueToken.line;
-        } else if (propertyType == TokenType::kKeywordFrame) {
-          layer.frameExpression = valueToken.text;
-          layer.frameLine = valueToken.line;
-        } else if (propertyType == TokenType::kKeywordZ) {
-          layer.zExpression = valueToken.text;
-          layer.zLine = valueToken.line;
-        } else {
-          layer.visibleExpression = valueToken.text;
-          layer.visibleLine = valueToken.line;
+        switch (propertyToken.type) {
+          case TokenType::kKeywordX:
+            layer.xExpression = valueToken.text;
+            layer.xLine = valueToken.line;
+            break;
+          case TokenType::kKeywordY:
+            layer.yExpression = valueToken.text;
+            layer.yLine = valueToken.line;
+            break;
+          case TokenType::kKeywordScale:
+            layer.scaleExpression = valueToken.text;
+            layer.scaleLine = valueToken.line;
+            break;
+          case TokenType::kKeywordRotation:
+            layer.rotationExpression = valueToken.text;
+            layer.rotationLine = valueToken.line;
+            break;
+          case TokenType::kKeywordBlend:
+            layer.blendMode = valueToken.text;
+            layer.blendLine = valueToken.line;
+            break;
+          case TokenType::kKeywordFrame:
+            layer.frameExpression = valueToken.text;
+            layer.frameLine = valueToken.line;
+            break;
+          case TokenType::kKeywordZ:
+            layer.zExpression = valueToken.text;
+            layer.zLine = valueToken.line;
+            break;
+          case TokenType::kKeywordVisible:
+            layer.visibleExpression = valueToken.text;
+            layer.visibleLine = valueToken.line;
+            break;
+          default:
+            if (propertyToken.text == "alpha") {
+              layer.alphaExpression = valueToken.text;
+              layer.alphaLine = valueToken.line;
+            } else {
+              layer.smoothExpression = valueToken.text;
+              layer.smoothLine = valueToken.line;
+            }
+            break;
         }
         break;
       }
       case TokenType::kUnknown:
-        diagnostics.push_back(makeDiagnostic(state.current().line, state.current().column,
+        diagnostics.push_back(makeDiagnostic(propertyToken.line, propertyToken.column,
                                              "Свойство слоя не поддерживается в v1: " +
-                                                 state.current().text));
+                                                 propertyToken.text));
         return false;
       default:
-        diagnostics.push_back(makeDiagnostic(state.current().line, state.current().column,
+        diagnostics.push_back(makeDiagnostic(propertyToken.line, propertyToken.column,
                                              "Неожиданный токен в layer"));
         return false;
     }
@@ -248,8 +283,17 @@ bool parseLayer(ParserState& state, Program& program,
     return false;
   }
 
-  program.layers.push_back(layer);
   skipNewlines(state);
+  return true;
+}
+
+bool parseLayer(ParserState& state, Program& program,
+                std::vector<lamp::live::Diagnostic>& diagnostics) {
+  LayerDeclaration layer;
+  if (!parseLayerDeclaration(state, layer, diagnostics)) {
+    return false;
+  }
+  program.layers.push_back(layer);
   return true;
 }
 
@@ -259,26 +303,35 @@ void skipToNextTopLevel(ParserState& state) {
          state.current().type != TokenType::kKeywordText &&
          state.current().type != TokenType::kKeywordLayer &&
          state.current().type != TokenType::kKeywordFor) {
-    // Consume tokens until next top-level construct
     state.match(state.current().type);
   }
 }
 
-bool parseForLoop(ParserState& state, Program& program,
+bool isIntegerLiteral(const std::string& s) {
+  if (s.empty()) return false;
+  size_t start = (s[0] == '-') ? 1 : 0;
+  if (start >= s.length()) return false;
+  for (size_t i = start; i < s.length(); ++i) {
+    if (s[i] < '0' || s[i] > '9') return false;
+  }
+  return true;
+}
+
+bool parseForLoop(ParserState& state, Program& program, uint32_t forLine,
                   std::vector<lamp::live::Diagnostic>& diagnostics) {
   // for keyword already consumed by caller (parseProgram)
 
-  // Parse loop variable
   Token loopVar = state.current();
   if (!state.expect(TokenType::kIdentifier, "Ожидалось имя переменной цикла", diagnostics)) {
     return false;
   }
 
-  // Reserved word check
   static const std::unordered_set<std::string> kReservedWords = {
     "t", "dt", "temp", "humidity",
-    "x", "y", "nx", "ny",
-    "sin", "cos", "abs", "min", "max", "clamp", "mix", "smoothstep",
+    "x", "y", "nx", "ny", "w", "h", "pi",
+    "sin", "cos", "abs", "min", "max", "clamp", "mix", "lerp", "smoothstep",
+    "floor", "fract", "sqrt", "pow", "step", "tri", "ease", "noise", "dist", "fmod",
+    "random", "randf", "if",
     "rgb", "hsv"
   };
   if (kReservedWords.count(loopVar.text)) {
@@ -288,7 +341,6 @@ bool parseForLoop(ParserState& state, Program& program,
     return false;
   }
 
-  // Parse start value: = expression
   if (!state.expect(TokenType::kEquals, "Ожидался символ =", diagnostics)) {
     return false;
   }
@@ -297,10 +349,8 @@ bool parseForLoop(ParserState& state, Program& program,
     return false;
   }
 
-  // Optional semicolon
   state.match(TokenType::kSemicolon);
 
-  // Parse condition: loopVar comparisonOp expression
   Token condVar = state.current();
   if (!state.expect(TokenType::kIdentifier, "Ожидалось имя переменной цикла", diagnostics)) {
     return false;
@@ -311,9 +361,9 @@ bool parseForLoop(ParserState& state, Program& program,
     return false;
   }
 
-  // Comparison operator (tokenized as kUnknown with the op text)
   std::string compOp = state.current().text;
-  if (compOp == "<" || compOp == "<=" || compOp == ">" || compOp == ">=") {
+  if (state.current().type == TokenType::kUnknown &&
+      (compOp == "<" || compOp == "<=" || compOp == ">" || compOp == ">=")) {
     state.match(TokenType::kUnknown);
   } else {
     diagnostics.push_back(makeDiagnostic(state.current().line, state.current().column,
@@ -321,22 +371,19 @@ bool parseForLoop(ParserState& state, Program& program,
     return false;
   }
 
-  // End bound expression
   Token endExpr = state.current();
   if (!state.expect(TokenType::kExpression, "Ожидалось конечное значение цикла", diagnostics)) {
     return false;
   }
 
-  // Optional semicolon
   state.match(TokenType::kSemicolon);
 
-  // Parse step: loopVar = expression (the expression may contain the loop var, e.g. "i + 1")
-  Token stepVar1 = state.current();
+  Token stepVar = state.current();
   if (!state.expect(TokenType::kIdentifier, "Ожидалось имя переменной цикла", diagnostics)) {
     return false;
   }
-  if (stepVar1.text != loopVar.text) {
-    diagnostics.push_back(makeDiagnostic(stepVar1.line, stepVar1.column,
+  if (stepVar.text != loopVar.text) {
+    diagnostics.push_back(makeDiagnostic(stepVar.line, stepVar.column,
       "Имя переменной цикла должно совпадать: " + loopVar.text));
     return false;
   }
@@ -344,148 +391,56 @@ bool parseForLoop(ParserState& state, Program& program,
     return false;
   }
 
-  // Step expression: may be simple "1" or compound "i + 1"
-  Token stepExpr = state.current();
-  if (state.current().type == TokenType::kIdentifier &&
-      state.current().text == loopVar.text) {
-    // Compound form: i = i + N → consume i, +, N
+  // Step: `N`, `k + N` or `k - N`.
+  bool negativeStep = false;
+  if (state.current().type == TokenType::kIdentifier && state.current().text == loopVar.text) {
     state.match(TokenType::kIdentifier);
-    state.match(TokenType::kUnknown);  // consume '+'
-    stepExpr = state.current();
+    const std::string sign = state.current().text;
+    if (state.current().type != TokenType::kUnknown || (sign != "+" && sign != "-")) {
+      diagnostics.push_back(makeDiagnostic(state.current().line, state.current().column,
+        "Шаг цикла должен быть вида k = k + N или k = k - N"));
+      return false;
+    }
+    negativeStep = sign == "-";
+    state.match(TokenType::kUnknown);
   }
+  Token stepExpr = state.current();
   if (!state.expect(TokenType::kExpression, "Ожидался шаг цикла", diagnostics)) {
     return false;
   }
 
-  // Loop bound validation: must be integer constants
-  auto isInteger = [](const std::string& s) -> bool {
-    if (s.empty()) return false;
-    size_t start = (s[0] == '-') ? 1 : 0;
-    if (start >= s.length()) return false;
-    for (size_t i = start; i < s.length(); ++i) {
-      if (s[i] < '0' || s[i] > '9') return false;
-    }
-    return true;
-  };
-  if (!isInteger(startExpr.text) || !isInteger(endExpr.text) || !isInteger(stepExpr.text)) {
+  if (!isIntegerLiteral(startExpr.text) || !isIntegerLiteral(endExpr.text) ||
+      !isIntegerLiteral(stepExpr.text)) {
     diagnostics.push_back(makeDiagnostic(startExpr.line, startExpr.column,
       "Границы цикла for должны быть целыми числами"));
     return false;
   }
 
-  // Consume opening brace (may be on next line)
   skipNewlines(state);
   if (!state.expect(TokenType::kLeftBrace, "Ожидался символ { после заголовка for", diagnostics)) {
     return false;
   }
 
-  // Parse body: sequence of layer declarations
   ForLoopStatement forLoop;
   forLoop.loopVariable = loopVar.text;
   forLoop.startExpression = startExpr.text;
   forLoop.endExpression = endExpr.text;
-  forLoop.stepExpression = stepExpr.text;
+  forLoop.stepExpression = negativeStep ? "-" + stepExpr.text : stepExpr.text;
   forLoop.comparisonOperator = compOp;
+  forLoop.line = forLine;
 
   skipNewlines(state);
-  while (state.current().type != TokenType::kRightBrace && state.current().type != TokenType::kEof) {
-    if (state.current().type == TokenType::kKeywordLayer) {
-      state.match(TokenType::kKeywordLayer);
-      LayerDeclaration bodyLayer;
-      // Temporarily redirect layer parsing into forLoop.body
-      // We need to parse a layer but add it to forLoop.body, not program.layers
-      // Reuse parseLayer logic inline
-      Token layerName = state.current();
-      if (!state.expect(TokenType::kIdentifier, "Ожидалось имя layer", diagnostics) ||
-          !state.expect(TokenType::kLeftBrace, "Ожидался символ { после layer", diagnostics)) {
-        return false;
-      }
-      bodyLayer.name = layerName.text;
-      skipNewlines(state);
-
-      while (state.current().type != TokenType::kRightBrace && state.current().type != TokenType::kEof) {
-        switch (state.current().type) {
-          case TokenType::kKeywordUse: {
-            state.match(TokenType::kKeywordUse);
-            Token valueToken = state.current();
-            if (!state.expect(TokenType::kIdentifier, "Ожидалось имя sprite после use", diagnostics)) {
-              return false;
-            }
-            bodyLayer.spriteName = valueToken.text;
-            break;
-          }
-          case TokenType::kKeywordColor: {
-            state.match(TokenType::kKeywordColor);
-            Token valueToken = state.current();
-            if (!state.expect(TokenType::kExpression, "Ожидалось выражение color", diagnostics)) {
-              return false;
-            }
-            bodyLayer.colorExpression = valueToken.text;
-            bodyLayer.colorLine = valueToken.line;
-            break;
-          }
-          case TokenType::kKeywordX:
-          case TokenType::kKeywordY:
-          case TokenType::kKeywordScale:
-          case TokenType::kKeywordRotation:
-          case TokenType::kKeywordBlend:
-          case TokenType::kKeywordVisible:
-          case TokenType::kKeywordFrame:
-          case TokenType::kKeywordZ: {
-            const TokenType propertyType = state.current().type;
-            state.match(propertyType);
-            if (!state.expect(TokenType::kEquals, "Ожидался символ =", diagnostics)) {
-              return false;
-            }
-            Token valueToken = state.current();
-            if (!state.expect(TokenType::kExpression, "Ожидалось выражение свойства", diagnostics)) {
-              return false;
-            }
-            if (propertyType == TokenType::kKeywordX) {
-              bodyLayer.xExpression = valueToken.text;
-              bodyLayer.xLine = valueToken.line;
-            } else if (propertyType == TokenType::kKeywordY) {
-              bodyLayer.yExpression = valueToken.text;
-              bodyLayer.yLine = valueToken.line;
-            } else if (propertyType == TokenType::kKeywordScale) {
-              bodyLayer.scaleExpression = valueToken.text;
-              bodyLayer.scaleLine = valueToken.line;
-            } else if (propertyType == TokenType::kKeywordRotation) {
-              bodyLayer.rotationExpression = valueToken.text;
-              bodyLayer.rotationLine = valueToken.line;
-            } else if (propertyType == TokenType::kKeywordBlend) {
-              bodyLayer.blendMode = valueToken.text;
-              bodyLayer.blendLine = valueToken.line;
-            } else if (propertyType == TokenType::kKeywordFrame) {
-              bodyLayer.frameExpression = valueToken.text;
-              bodyLayer.frameLine = valueToken.line;
-            } else if (propertyType == TokenType::kKeywordZ) {
-              bodyLayer.zExpression = valueToken.text;
-              bodyLayer.zLine = valueToken.line;
-            } else {
-              bodyLayer.visibleExpression = valueToken.text;
-              bodyLayer.visibleLine = valueToken.line;
-            }
-            break;
-          }
-          default:
-            diagnostics.push_back(makeDiagnostic(state.current().line, state.current().column,
-                                                 "Неожиданный токен в layer"));
-            return false;
-        }
-        skipNewlines(state);
-      }
-      if (!state.expect(TokenType::kRightBrace, "Ожидался символ } после layer", diagnostics)) {
-        return false;
-      }
-      forLoop.body.push_back(bodyLayer);
-      skipNewlines(state);
-    } else {
-      break;
+  while (state.current().type == TokenType::kKeywordLayer) {
+    state.match(TokenType::kKeywordLayer);
+    LayerDeclaration bodyLayer;
+    if (!parseLayerDeclaration(state, bodyLayer, diagnostics)) {
+      return false;
     }
+    forLoop.body.push_back(bodyLayer);
   }
 
-  if (!state.expect(TokenType::kRightBrace, "Ожидался символ } после тела for", diagnostics)) {
+  if (!state.expect(TokenType::kRightBrace, "Ожидался символ } после тела for (внутри for допустимы только layer)",
+                    diagnostics)) {
     return false;
   }
 
@@ -496,7 +451,6 @@ bool parseForLoop(ParserState& state, Program& program,
 
 bool parsePalette(ParserState& state, Program& program,
                   std::vector<lamp::live::Diagnostic>& diagnostics) {
-  // palette keyword already consumed by caller (parseProgram)
   Token nameToken = state.current();
   if (!state.expect(TokenType::kIdentifier, "Ожидалось имя палитры", diagnostics) ||
       !state.expect(TokenType::kLeftBrace, "Ожидался символ { после имени палитры", diagnostics)) {
@@ -508,7 +462,6 @@ bool parsePalette(ParserState& state, Program& program,
   skipNewlines(state);
 
   while (state.current().type != TokenType::kRightBrace && state.current().type != TokenType::kEof) {
-    // Each entry: <single-char identifier> = <color expression>
     Token keyToken = state.current();
     if (!state.expect(TokenType::kIdentifier, "Ожидался символ палитры", diagnostics)) {
       return false;
@@ -518,7 +471,6 @@ bool parsePalette(ParserState& state, Program& program,
         "Ключ палитры должен быть одним символом: " + keyToken.text));
       return false;
     }
-    char key = keyToken.text[0];
 
     if (!state.expect(TokenType::kEquals, "Ожидался символ =", diagnostics)) {
       return false;
@@ -530,7 +482,7 @@ bool parsePalette(ParserState& state, Program& program,
     }
 
     PaletteEntry entry;
-    entry.key = key;
+    entry.key = keyToken.text[0];
     entry.colorExpression = colorToken.text;
     palette.entries.push_back(entry);
 
@@ -542,6 +494,76 @@ bool parsePalette(ParserState& state, Program& program,
   }
 
   program.palettes.push_back(palette);
+  skipNewlines(state);
+  return true;
+}
+
+// Reads `<prop> = <expr>` entries until the closing brace. Supported props are matched by name.
+bool parseNamedProperty(ParserState& state, std::string& expression, uint32_t& line,
+                        const char* what, std::vector<lamp::live::Diagnostic>& diagnostics) {
+  state.match(state.current().type);
+  if (!state.expect(TokenType::kEquals, std::string("Ожидался знак = после ") + what, diagnostics)) {
+    return false;
+  }
+  Token value = state.current();
+  if (!state.expect(TokenType::kExpression, std::string("Ожидалось выражение для ") + what, diagnostics)) {
+    return false;
+  }
+  expression = value.text;
+  line = value.line;
+  return true;
+}
+
+bool parseClockBlock(ParserState& state, Program& program,
+                     std::vector<lamp::live::Diagnostic>& diagnostics) {
+  ClockBlock& clock = *program.clockBlock;
+  clock.hasBlock = true;
+  if (!state.expect(TokenType::kLeftBrace, "Ожидался символ { после clock", diagnostics)) return false;
+  skipNewlines(state);
+  while (state.current().type != TokenType::kRightBrace && state.current().type != TokenType::kEof) {
+    const Token prop = state.current();
+    bool ok = false;
+    if (prop.type == TokenType::kIdentifier && prop.text == "enabled") {
+      ok = parseNamedProperty(state, clock.enabledExpression, clock.enabledLine, "enabled", diagnostics);
+    } else if (prop.type == TokenType::kKeywordZ) {
+      ok = parseNamedProperty(state, clock.zExpression, clock.zLine, "z", diagnostics);
+    } else if (prop.type == TokenType::kKeywordBlend) {
+      ok = parseNamedProperty(state, clock.blendMode, clock.blendLine, "blend", diagnostics);
+    } else if (prop.type == TokenType::kIdentifier && prop.text == "alpha") {
+      ok = parseNamedProperty(state, clock.alphaExpression, clock.alphaLine, "alpha", diagnostics);
+    } else {
+      diagnostics.push_back(makeDiagnostic(prop.line, prop.column,
+          "Неизвестное свойство в блоке clock: " + prop.text));
+      return false;
+    }
+    if (!ok) return false;
+    skipNewlines(state);
+  }
+  if (!state.expect(TokenType::kRightBrace, "Ожидался символ } после блока clock", diagnostics)) return false;
+  skipNewlines(state);
+  return true;
+}
+
+bool parseCanvasBlock(ParserState& state, Program& program,
+                      std::vector<lamp::live::Diagnostic>& diagnostics) {
+  CanvasBlock& canvas = *program.canvasBlock;
+  canvas.hasBlock = true;
+  if (!state.expect(TokenType::kLeftBrace, "Ожидался символ { после canvas", diagnostics)) return false;
+  skipNewlines(state);
+  while (state.current().type != TokenType::kRightBrace && state.current().type != TokenType::kEof) {
+    const Token prop = state.current();
+    if (prop.type == TokenType::kIdentifier && prop.text == "fade") {
+      if (!parseNamedProperty(state, canvas.fadeExpression, canvas.fadeLine, "fade", diagnostics)) {
+        return false;
+      }
+    } else {
+      diagnostics.push_back(makeDiagnostic(prop.line, prop.column,
+          "Неизвестное свойство в блоке canvas: " + prop.text + " (поддерживается fade)"));
+      return false;
+    }
+    skipNewlines(state);
+  }
+  if (!state.expect(TokenType::kRightBrace, "Ожидался символ } после блока canvas", diagnostics)) return false;
   skipNewlines(state);
   return true;
 }
@@ -576,108 +598,47 @@ bool parseProgram(const std::string& source, Program& program,
   skipNewlines(state);
 
   while (state.current().type != TokenType::kEof) {
-    if (state.current().type == TokenType::kKeywordClock) {
-      state.match(TokenType::kKeywordClock);
-      parsedProgram.clockBlock->hasBlock = true;
-      if (!state.expect(TokenType::kLeftBrace, "Ожидался символ { после clock", diagnostics)) return false;
-      skipNewlines(state);
-      while (state.current().type != TokenType::kRightBrace && state.current().type != TokenType::kEof) {
-        Token propToken = state.current();
-        if (propToken.type == TokenType::kIdentifier && propToken.text == "enabled") {
-          state.match(TokenType::kIdentifier);
-          if (!state.expect(TokenType::kEquals, "Ожидался знак = после enabled", diagnostics)) return false;
-          Token val = state.current();
-          if (!state.expect(TokenType::kExpression, "Ожидалось выражение для enabled", diagnostics)) return false;
-          parsedProgram.clockBlock->enabledExpression = val.text;
-          parsedProgram.clockBlock->enabledLine = val.line;
-        } else if (propToken.type == TokenType::kKeywordZ) {
-          state.match(TokenType::kKeywordZ);
-          if (!state.expect(TokenType::kEquals, "Ожидался знак = после z", diagnostics)) return false;
-          Token val = state.current();
-          if (!state.expect(TokenType::kExpression, "Ожидалось выражение для z", diagnostics)) return false;
-          parsedProgram.clockBlock->zExpression = val.text;
-          parsedProgram.clockBlock->zLine = val.line;
-        } else if (propToken.type == TokenType::kKeywordBlend) {
-          state.match(TokenType::kKeywordBlend);
-          if (!state.expect(TokenType::kEquals, "Ожидался знак = после blend", diagnostics)) return false;
-          Token val = state.current();
-          if (!state.expect(TokenType::kExpression, "Ожидался режим blend (normal, add, multiply, screen)", diagnostics)) return false;
-          parsedProgram.clockBlock->blendMode = val.text;
-          parsedProgram.clockBlock->blendLine = val.line;
-        } else if (propToken.type == TokenType::kIdentifier && propToken.text == "alpha") {
-          state.match(TokenType::kIdentifier);
-          if (!state.expect(TokenType::kEquals, "Ожидался знак = после alpha", diagnostics)) return false;
-          Token val = state.current();
-          if (!state.expect(TokenType::kExpression, "Ожидалось выражение для alpha", diagnostics)) return false;
-          parsedProgram.clockBlock->alphaExpression = val.text;
-          parsedProgram.clockBlock->alphaLine = val.line;
-        } else {
-          diagnostics.push_back(makeDiagnostic(propToken.line, propToken.column,
-              "Неизвестное свойство в блоке clock: " + propToken.text));
-          return false;
-        }
+    const Token head = state.current();
+    switch (head.type) {
+      case TokenType::kKeywordClock:
+        state.match(head.type);
+        if (!parseClockBlock(state, parsedProgram, diagnostics)) return false;
+        break;
+      case TokenType::kKeywordCanvas:
+        state.match(head.type);
+        if (!parseCanvasBlock(state, parsedProgram, diagnostics)) return false;
+        break;
+      case TokenType::kKeywordPalette:
+        state.match(head.type);
+        if (!parsePalette(state, parsedProgram, diagnostics)) return false;
+        break;
+      case TokenType::kKeywordSprite:
+        state.match(head.type);
+        if (!parseSprite(state, parsedProgram, diagnostics)) return false;
+        break;
+      case TokenType::kKeywordText:
+        state.match(head.type);
+        if (!parseText(state, parsedProgram, diagnostics)) return false;
+        break;
+      case TokenType::kKeywordLayer:
+        state.match(head.type);
+        if (!parseLayer(state, parsedProgram, diagnostics)) return false;
+        break;
+      case TokenType::kKeywordFor:
+        state.match(head.type);
+        if (!parseForLoop(state, parsedProgram, head.line, diagnostics)) return false;
+        break;
+      case TokenType::kNewline:
         skipNewlines(state);
-      }
-      if (!state.expect(TokenType::kRightBrace, "Ожидался символ } после блока clock", diagnostics)) return false;
-      skipNewlines(state);
-      continue;
-    }
-
-    if (state.current().type == TokenType::kKeywordPalette) {
-      state.match(TokenType::kKeywordPalette);
-      if (!parsePalette(state, parsedProgram, diagnostics)) {
+        break;
+      case TokenType::kUnknown:
+        diagnostics.push_back(makeDiagnostic(head.line, head.column,
+                                             "Неожиданная конструкция DSL: " + head.text));
         return false;
-      }
-      continue;
-    }
-
-    if (state.current().type == TokenType::kKeywordSprite) {
-      state.match(TokenType::kKeywordSprite);
-      if (!parseSprite(state, parsedProgram, diagnostics)) {
+      default:
+        diagnostics.push_back(makeDiagnostic(head.line, head.column,
+                                             "Ожидалось объявление palette, sprite, text, layer, for, clock или canvas"));
         return false;
-      }
-      continue;
-    }
-
-    if (state.current().type == TokenType::kKeywordText) {
-      state.match(TokenType::kKeywordText);
-      if (!parseText(state, parsedProgram, diagnostics)) {
-        return false;
-      }
-      continue;
-    }
-
-    if (state.current().type == TokenType::kKeywordLayer) {
-      state.match(TokenType::kKeywordLayer);
-      if (!parseLayer(state, parsedProgram, diagnostics)) {
-        return false;
-      }
-      continue;
-    }
-
-    if (state.current().type == TokenType::kKeywordFor) {
-      state.match(TokenType::kKeywordFor);
-      if (!parseForLoop(state, parsedProgram, diagnostics)) {
-        return false;
-      }
-      continue;
-    }
-
-    if (state.current().type == TokenType::kUnknown) {
-      diagnostics.push_back(makeDiagnostic(state.current().line, state.current().column,
-                                           "Неожиданная конструкция DSL: " + state.current().text));
-      return false;
-    }
-
-    skipNewlines(state);
-    if (state.current().type != TokenType::kEof && state.current().type != TokenType::kKeywordSprite &&
-        state.current().type != TokenType::kKeywordLayer &&
-        state.current().type != TokenType::kKeywordText &&
-        state.current().type != TokenType::kKeywordFor &&
-        state.current().type != TokenType::kKeywordPalette) {
-      diagnostics.push_back(makeDiagnostic(state.current().line, state.current().column,
-                                           "Ожидалось объявление palette, sprite, text, layer или for"));
-      return false;
     }
   }
 

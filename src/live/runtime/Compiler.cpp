@@ -2,12 +2,17 @@
 
 #include <ctype.h>
 
+#include <algorithm>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
+#include "AppConfig.h"
+#include "live/runtime/ExpressionEval.h"
 #include "live/runtime/PixelFont.h"
 
 namespace lamp::live::runtime {
@@ -22,17 +27,53 @@ lamp::live::Diagnostic makeDiagnostic(uint32_t line, const std::string& message)
   return diagnostic;
 }
 
+std::string trim(const std::string& text) {
+  const std::string whitespace = " \t\r\n";
+  const std::string::size_type start = text.find_first_not_of(whitespace);
+  if (start == std::string::npos) {
+    return "";
+  }
+  const std::string::size_type end = text.find_last_not_of(whitespace);
+  return text.substr(start, end - start + 1U);
+}
+
+// Parses an integer literal without exceptions (std::stoi throws on overflow).
+bool parseIntegerLiteral(const std::string& text, int& value) {
+  if (text.empty()) return false;
+  errno = 0;
+  char* end = nullptr;
+  const long parsed = std::strtol(text.c_str(), &end, 10);
+  if (end == text.c_str() || *end != '\0' || errno == ERANGE) return false;
+  if (parsed < -100000L || parsed > 100000L) return false;
+  value = static_cast<int>(parsed);
+  return true;
+}
+
+// Recursive-descent expression compiler producing a flat postorder node list.
+//
+// Every node is appended after its children, so the executor can evaluate the whole
+// list front-to-back without recursion. Pure sub-trees made only of constants are
+// folded at compile time, and each node carries a `perPixel` flag telling the
+// executor whether it has to be re-evaluated for every shaded pixel.
 class ExpressionCompiler {
  public:
   explicit ExpressionCompiler(std::vector<ExpressionNode>& nodes) : nodes_(nodes) {}
+
+  void bindLoopVariable(const std::string& name, float value) {
+    loopVariable_ = name;
+    loopValue_ = value;
+  }
+
+  void clearLoopVariable() { loopVariable_.clear(); }
 
   bool compile(const std::string& expression, int16_t& rootIndex,
                std::vector<lamp::live::Diagnostic>& diagnostics, uint32_t sourceLine = 0) {
     input_ = expression;
     position_ = 0;
+    depth_ = 0;
     sourceLine_ = sourceLine;
     skipWhitespace();
-    if (!parseExpression(rootIndex, diagnostics)) {
+    if (!parseBinary(1, rootIndex, diagnostics)) {
       return false;
     }
     skipWhitespace();
@@ -44,99 +85,49 @@ class ExpressionCompiler {
   }
 
  private:
-  bool parseExpression(int16_t& index, std::vector<lamp::live::Diagnostic>& diagnostics) {
-    return parseAnd(index, diagnostics);
+  struct BinaryOperator {
+    ExpressionOp op;
+    int precedence;
+    int length;
+  };
+
+  bool peekBinaryOperator(BinaryOperator& result) const {
+    if (position_ >= input_.size()) return false;
+    const char c0 = input_[position_];
+    const char c1 = position_ + 1 < input_.size() ? input_[position_ + 1] : '\0';
+    if (c0 == '|' && c1 == '|') { result = {ExpressionOp::kOr, 1, 2}; return true; }
+    if (c0 == '&' && c1 == '&') { result = {ExpressionOp::kAnd, 2, 2}; return true; }
+    if (c0 == '=' && c1 == '=') { result = {ExpressionOp::kEq, 3, 2}; return true; }
+    if (c0 == '!' && c1 == '=') { result = {ExpressionOp::kNeq, 3, 2}; return true; }
+    if (c0 == '<' && c1 == '=') { result = {ExpressionOp::kLte, 3, 2}; return true; }
+    if (c0 == '>' && c1 == '=') { result = {ExpressionOp::kGte, 3, 2}; return true; }
+    if (c0 == '<') { result = {ExpressionOp::kLt, 3, 1}; return true; }
+    if (c0 == '>') { result = {ExpressionOp::kGt, 3, 1}; return true; }
+    if (c0 == '+') { result = {ExpressionOp::kAdd, 4, 1}; return true; }
+    if (c0 == '-') { result = {ExpressionOp::kSubtract, 4, 1}; return true; }
+    if (c0 == '*') { result = {ExpressionOp::kMultiply, 5, 1}; return true; }
+    if (c0 == '/') { result = {ExpressionOp::kDivide, 5, 1}; return true; }
+    if (c0 == '%') { result = {ExpressionOp::kModulo, 5, 1}; return true; }
+    return false;
   }
 
-  bool parseAnd(int16_t& index, std::vector<lamp::live::Diagnostic>& diagnostics) {
-    if (!parseComparison(index, diagnostics)) {
-      return false;
-    }
-    while (true) {
-      skipWhitespace();
-      if (position_ + 1 >= input_.size() || input_[position_] != '&' || input_[position_ + 1] != '&') {
-        return true;
-      }
-      position_ += 2;
-      int16_t rhs = -1;
-      if (!parseComparison(rhs, diagnostics)) return false;
-      ExpressionNode node;
-      node.op = ExpressionOp::kAnd;
-      node.children[0] = index;
-      node.children[1] = rhs;
-      index = appendNode(node);
-    }
-  }
-
-  bool parseComparison(int16_t& index, std::vector<lamp::live::Diagnostic>& diagnostics) {
-    if (!parseAddSub(index, diagnostics)) return false;
-    while (true) {
-      skipWhitespace();
-      ExpressionOp cmpOp;
-      if (position_ + 1 < input_.size()) {
-        if (input_[position_] == '>' && input_[position_ + 1] == '=') { cmpOp = ExpressionOp::kGte; position_ += 2; }
-        else if (input_[position_] == '<' && input_[position_ + 1] == '=') { cmpOp = ExpressionOp::kLte; position_ += 2; }
-        else if (input_[position_] == '=' && input_[position_ + 1] == '=') { cmpOp = ExpressionOp::kEq; position_ += 2; }
-        else if (input_[position_] == '!' && input_[position_ + 1] == '=') { cmpOp = ExpressionOp::kNeq; position_ += 2; }
-        else if (input_[position_] == '>') { cmpOp = ExpressionOp::kGt; position_ += 1; }
-        else if (input_[position_] == '<') { cmpOp = ExpressionOp::kLt; position_ += 1; }
-        else { return true; }
-      } else {
-        if (input_[position_] == '>') { cmpOp = ExpressionOp::kGt; position_ += 1; }
-        else if (input_[position_] == '<') { cmpOp = ExpressionOp::kLt; position_ += 1; }
-        else { return true; }
-      }
-      int16_t rhs = -1;
-      if (!parseAddSub(rhs, diagnostics)) return false;
-      ExpressionNode node;
-      node.op = cmpOp;
-      node.children[0] = index;
-      node.children[1] = rhs;
-      index = appendNode(node);
-    }
-  }
-
-  bool parseAddSub(int16_t& index, std::vector<lamp::live::Diagnostic>& diagnostics) {
-    if (!parseTerm(index, diagnostics)) return false;
-    while (true) {
-      skipWhitespace();
-      if (!match('+') && !match('-')) return true;
-      const char op = input_[position_ - 1U];
-      int16_t rhs = -1;
-      if (!parseTerm(rhs, diagnostics)) return false;
-      ExpressionNode node;
-      node.op = (op == '+') ? ExpressionOp::kAdd : ExpressionOp::kSubtract;
-      node.children[0] = index;
-      node.children[1] = rhs;
-      index = appendNode(node);
-    }
-  }
-
-  bool parseTerm(int16_t& index, std::vector<lamp::live::Diagnostic>& diagnostics) {
+  bool parseBinary(int minPrecedence, int16_t& index, std::vector<lamp::live::Diagnostic>& diagnostics) {
     if (!parseUnary(index, diagnostics)) {
       return false;
     }
-
     while (true) {
       skipWhitespace();
-      if (!match('*') && !match('/') && !match('%')) {
+      BinaryOperator op;
+      if (!peekBinaryOperator(op) || op.precedence < minPrecedence) {
         return true;
       }
-
-      const char op = input_[position_ - 1U];
+      position_ += static_cast<size_t>(op.length);
       int16_t rhs = -1;
-      if (!parseUnary(rhs, diagnostics)) {
+      if (!parseBinary(op.precedence + 1, rhs, diagnostics)) {
         return false;
       }
-
       ExpressionNode node;
-      if (op == '*') {
-        node.op = ExpressionOp::kMultiply;
-      } else if (op == '/') {
-        node.op = ExpressionOp::kDivide;
-      } else {
-        node.op = ExpressionOp::kModulo;
-      }
+      node.op = op.op;
       node.children[0] = index;
       node.children[1] = rhs;
       index = appendNode(node);
@@ -156,24 +147,34 @@ class ExpressionCompiler {
     }
     if (match('-')) {
       int16_t child = -1;
-      if (!parseUnary(child, diagnostics)) {
-        return false;
-      }
-
+      if (!parseUnary(child, diagnostics)) return false;
       ExpressionNode node;
       node.op = ExpressionOp::kNegate;
       node.children[0] = child;
       index = appendNode(node);
       return true;
     }
-
+    if (match('+')) {
+      return parseUnary(index, diagnostics);
+    }
     return parsePrimary(index, diagnostics);
+  }
+
+  bool enterNesting(std::vector<lamp::live::Diagnostic>& diagnostics) {
+    if (++depth_ > lamp::config::kMaxExpressionDepth) {
+      diagnostics.push_back(makeDiagnostic(
+          sourceLine_, "Слишком глубокая вложенность выражения (максимум " +
+                           std::to_string(lamp::config::kMaxExpressionDepth) + ")"));
+      return false;
+    }
+    return true;
   }
 
   bool parsePrimary(int16_t& index, std::vector<lamp::live::Diagnostic>& diagnostics) {
     skipWhitespace();
     if (match('(')) {
-      if (!parseExpression(index, diagnostics)) {
+      if (!enterNesting(diagnostics)) return false;
+      if (!parseBinary(1, index, diagnostics)) {
         return false;
       }
       skipWhitespace();
@@ -181,6 +182,7 @@ class ExpressionCompiler {
         diagnostics.push_back(makeDiagnostic(sourceLine_, "Ожидалась закрывающая скобка"));
         return false;
       }
+      --depth_;
       return true;
     }
 
@@ -222,15 +224,21 @@ class ExpressionCompiler {
     const std::string name = input_.substr(start, position_ - start);
     skipWhitespace();
     if (match('(')) {
-      std::vector<int16_t> arguments;
+      if (!enterNesting(diagnostics)) return false;
+      int16_t arguments[4] = {-1, -1, -1, -1};
+      size_t argumentCount = 0;
       skipWhitespace();
       if (!match(')')) {
         while (true) {
           int16_t argument = -1;
-          if (!parseExpression(argument, diagnostics)) {
+          if (!parseBinary(1, argument, diagnostics)) {
             return false;
           }
-          arguments.push_back(argument);
+          if (argumentCount >= 4U) {
+            diagnostics.push_back(makeDiagnostic(sourceLine_, "Слишком много аргументов у функции " + name));
+            return false;
+          }
+          arguments[argumentCount++] = argument;
           skipWhitespace();
           if (match(')')) {
             break;
@@ -241,12 +249,15 @@ class ExpressionCompiler {
           }
         }
       }
-
-      return buildFunction(name, arguments, index, diagnostics);
+      --depth_;
+      return buildFunction(name, arguments, argumentCount, index, diagnostics);
     }
 
     ExpressionNode node;
-    if (name == "t") {
+    if (!loopVariable_.empty() && name == loopVariable_) {
+      node.op = ExpressionOp::kConstant;
+      node.constant = loopValue_;
+    } else if (name == "t") {
       node.op = ExpressionOp::kTime;
     } else if (name == "dt") {
       node.op = ExpressionOp::kDeltaTime;
@@ -258,6 +269,15 @@ class ExpressionCompiler {
       node.op = ExpressionOp::kCoordNx;
     } else if (name == "ny") {
       node.op = ExpressionOp::kCoordNy;
+    } else if (name == "pi") {
+      node.op = ExpressionOp::kConstant;
+      node.constant = kPi;
+    } else if (name == "w") {
+      node.op = ExpressionOp::kConstant;
+      node.constant = kCanvasWidth;
+    } else if (name == "h") {
+      node.op = ExpressionOp::kConstant;
+      node.constant = kCanvasHeight;
     } else {
       diagnostics.push_back(makeDiagnostic(sourceLine_, "Неизвестный идентификатор: " + name));
       return false;
@@ -267,71 +287,63 @@ class ExpressionCompiler {
     return true;
   }
 
-  bool buildFunction(const std::string& name, const std::vector<int16_t>& arguments, int16_t& index,
+  bool buildFunction(const std::string& name, const int16_t* arguments, size_t count, int16_t& index,
                      std::vector<lamp::live::Diagnostic>& diagnostics) {
-    ExpressionNode node;
-    if (name == "temp") {
-      if (!arguments.empty()) {
-        diagnostics.push_back(makeDiagnostic(sourceLine_, "temp() не принимает аргументы"));
+    struct FunctionSpec {
+      const char* name;
+      ExpressionOp op;
+      size_t minArgs;
+      size_t maxArgs;
+    };
+    static const FunctionSpec kFunctions[] = {
+        {"temp", ExpressionOp::kTemperature, 0, 0},
+        {"humidity", ExpressionOp::kHumidity, 0, 0},
+        {"sin", ExpressionOp::kSin, 1, 1},
+        {"cos", ExpressionOp::kCos, 1, 1},
+        {"abs", ExpressionOp::kAbs, 1, 1},
+        {"min", ExpressionOp::kMin, 2, 2},
+        {"max", ExpressionOp::kMax, 2, 2},
+        {"clamp", ExpressionOp::kClamp, 3, 3},
+        {"mix", ExpressionOp::kMix, 3, 3},
+        {"lerp", ExpressionOp::kMix, 3, 3},
+        {"smoothstep", ExpressionOp::kSmoothstep, 3, 3},
+        {"floor", ExpressionOp::kFloor, 1, 1},
+        {"fract", ExpressionOp::kFract, 1, 1},
+        {"sqrt", ExpressionOp::kSqrt, 1, 1},
+        {"pow", ExpressionOp::kPow, 2, 2},
+        {"fmod", ExpressionOp::kModulo, 2, 2},
+        {"step", ExpressionOp::kStep, 2, 2},
+        {"tri", ExpressionOp::kTri, 1, 1},
+        {"ease", ExpressionOp::kEase, 1, 1},
+        {"noise", ExpressionOp::kNoise, 1, 3},
+        {"dist", ExpressionOp::kDist, 4, 4},
+        {"random", ExpressionOp::kRandom, 1, 1},
+        {"randf", ExpressionOp::kRandf, 1, 1},
+        {"if", ExpressionOp::kIf, 3, 3},
+    };
+
+    for (const FunctionSpec& spec : kFunctions) {
+      if (name != spec.name) continue;
+      if (count < spec.minArgs || count > spec.maxArgs) {
+        std::string expected = spec.minArgs == spec.maxArgs
+                                   ? std::to_string(spec.minArgs)
+                                   : std::to_string(spec.minArgs) + "-" + std::to_string(spec.maxArgs);
+        diagnostics.push_back(makeDiagnostic(
+            sourceLine_, "Функция " + name + " ожидает аргументов: " + expected));
         return false;
       }
-      node.op = ExpressionOp::kTemperature;
-    } else if (name == "humidity") {
-      if (!arguments.empty()) {
-        diagnostics.push_back(makeDiagnostic(sourceLine_, "humidity() не принимает аргументы"));
-        return false;
+      ExpressionNode node;
+      node.op = spec.op;
+      for (size_t i = 0; i < count; ++i) {
+        node.children[i] = arguments[i];
       }
-      node.op = ExpressionOp::kHumidity;
-    } else if (name == "sin" && arguments.size() == 1U) {
-      node.op = ExpressionOp::kSin;
-      node.children[0] = arguments[0];
-    } else if (name == "cos" && arguments.size() == 1U) {
-      node.op = ExpressionOp::kCos;
-      node.children[0] = arguments[0];
-    } else if (name == "abs" && arguments.size() == 1U) {
-      node.op = ExpressionOp::kAbs;
-      node.children[0] = arguments[0];
-    } else if (name == "min" && arguments.size() == 2U) {
-      node.op = ExpressionOp::kMin;
-      node.children[0] = arguments[0];
-      node.children[1] = arguments[1];
-    } else if (name == "max" && arguments.size() == 2U) {
-      node.op = ExpressionOp::kMax;
-      node.children[0] = arguments[0];
-      node.children[1] = arguments[1];
-    } else if (name == "clamp" && arguments.size() == 3U) {
-      node.op = ExpressionOp::kClamp;
-      node.children[0] = arguments[0];
-      node.children[1] = arguments[1];
-      node.children[2] = arguments[2];
-    } else if (name == "mix" && arguments.size() == 3U) {
-      node.op = ExpressionOp::kMix;
-      node.children[0] = arguments[0];
-      node.children[1] = arguments[1];
-      node.children[2] = arguments[2];
-    } else if (name == "smoothstep" && arguments.size() == 3U) {
-      node.op = ExpressionOp::kSmoothstep;
-      node.children[0] = arguments[0];
-      node.children[1] = arguments[1];
-      node.children[2] = arguments[2];
-    } else if (name == "random" && arguments.size() == 1U) {
-      node.op = ExpressionOp::kRandom;
-      node.children[0] = arguments[0];
-    } else if (name == "randf" && arguments.size() == 1U) {
-      node.op = ExpressionOp::kRandf;
-      node.children[0] = arguments[0];
-    } else if (name == "if" && arguments.size() == 3U) {
-      node.op = ExpressionOp::kIf;
-      node.children[0] = arguments[0];
-      node.children[1] = arguments[1];
-      node.children[2] = arguments[2];
-    } else {
-      diagnostics.push_back(makeDiagnostic(sourceLine_, "Неизвестная функция: " + name));
-      return false;
+      // noise(x) / noise(x, y): missing coordinates default to 0 (no child → 0).
+      index = appendNode(node);
+      return true;
     }
 
-    index = appendNode(node);
-    return true;
+    diagnostics.push_back(makeDiagnostic(sourceLine_, "Неизвестная функция: " + name));
+    return false;
   }
 
   void skipWhitespace() {
@@ -349,26 +361,106 @@ class ExpressionCompiler {
     return true;
   }
 
-  int16_t appendNode(const ExpressionNode& node) {
+  static bool sameNode(const ExpressionNode& a, const ExpressionNode& b) {
+    if (a.op != b.op) return false;
+    for (int slot = 0; slot < 4; ++slot) {
+      if (a.children[slot] != b.children[slot]) return false;
+    }
+    if (a.op != ExpressionOp::kConstant) return true;
+    uint32_t bitsA = 0;
+    uint32_t bitsB = 0;
+    std::memcpy(&bitsA, &a.constant, sizeof(bitsA));
+    std::memcpy(&bitsB, &b.constant, sizeof(bitsB));
+    return bitsA == bitsB;
+  }
+
+  static uint32_t hashNode(const ExpressionNode& node) {
+    uint32_t hash = static_cast<uint32_t>(node.op) * 2654435761U;
+    for (int slot = 0; slot < 4; ++slot) {
+      hash = (hash ^ static_cast<uint32_t>(static_cast<int32_t>(node.children[slot]) + 7)) * 16777619U;
+    }
+    if (node.op == ExpressionOp::kConstant) {
+      uint32_t bits = 0;
+      std::memcpy(&bits, &node.constant, sizeof(bits));
+      hash = (hash ^ bits) * 16777619U;
+    }
+    return hash;
+  }
+
+  // Returns the index of an identical, still valid node or -1.
+  int16_t findExisting(const ExpressionNode& node) const {
+    const auto range = seen_.equal_range(hashNode(node));
+    for (auto it = range.first; it != range.second; ++it) {
+      const int16_t index = it->second;
+      if (static_cast<size_t>(index) < nodes_.size() && sameNode(nodes_[static_cast<size_t>(index)], node)) {
+        return index;
+      }
+    }
+    return -1;
+  }
+
+  int16_t pushNode(const ExpressionNode& node) {
     nodes_.push_back(node);
-    return static_cast<int16_t>(nodes_.size() - 1);
+    const int16_t index = static_cast<int16_t>(nodes_.size() - 1);
+    seen_.emplace(hashNode(node), index);
+    return index;
+  }
+
+  // Appends a node: computes dependency flags, folds constant sub-trees and reuses an
+  // identical pure sub-tree when one already exists (common subexpression elimination).
+  int16_t appendNode(ExpressionNode node) {
+    uint8_t deps = leafDependencies(node.op);
+    bool foldable = node.op != ExpressionOp::kConstant && !isContextLeaf(node.op);
+    size_t childCount = 0;
+    for (int slot = 0; slot < 4; ++slot) {
+      const int16_t childIndex = node.children[slot];
+      if (childIndex < 0) continue;
+      ++childCount;
+      const ExpressionNode& child = nodes_[static_cast<size_t>(childIndex)];
+      deps |= child.deps;
+      if (child.op != ExpressionOp::kConstant) foldable = false;
+    }
+    node.deps = deps;
+    node.perPixel = deps != kDepNone;
+
+    if (foldable && childCount > 0) {
+      float scratch[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+      ExpressionNode local = node;
+      int slotIndex = 0;
+      for (int slot = 0; slot < 4; ++slot) {
+        const int16_t childIndex = node.children[slot];
+        if (childIndex < 0) continue;
+        scratch[slotIndex] = nodes_[static_cast<size_t>(childIndex)].constant;
+        local.children[slot] = static_cast<int16_t>(slotIndex);
+        ++slotIndex;
+      }
+      const PixelContext emptyContext;
+      const float folded = evaluateOp(local, scratch, emptyContext, []() { return 0U; });
+      // The constant children stay in the list: with CSE they may already be referenced by
+      // earlier expressions, and an unused constant costs one load per frame.
+      ExpressionNode constant;
+      constant.op = ExpressionOp::kConstant;
+      constant.constant = folded;
+      const int16_t existing = findExisting(constant);
+      return existing >= 0 ? existing : pushNode(constant);
+    }
+
+    if (!isRandomOp(node.op)) {
+      const int16_t existing = findExisting(node);
+      if (existing >= 0) return existing;
+    }
+    return pushNode(node);
   }
 
   std::vector<ExpressionNode>& nodes_;
+  std::unordered_multimap<uint32_t, int16_t> seen_;
   std::string input_;
   size_t position_ = 0;
+  int depth_ = 0;
   uint32_t sourceLine_ = 0;
+  std::string loopVariable_;
+  float loopValue_ = 0.0f;
 };
-
-std::string trim(const std::string& text) {
-  const std::string whitespace = " \t\r\n";
-  const std::string::size_type start = text.find_first_not_of(whitespace);
-  if (start == std::string::npos) {
-    return "";
-  }
-  const std::string::size_type end = text.find_last_not_of(whitespace);
-  return text.substr(start, end - start + 1U);
-}
 
 bool compileBlendMode(const std::string& modeText, BlendMode& blendMode,
                       std::vector<lamp::live::Diagnostic>& diagnostics, uint32_t sourceLine = 0) {
@@ -417,9 +509,8 @@ bool splitArguments(const std::string& text, std::vector<std::string>& arguments
   return true;
 }
 
-bool compileColor(const std::string& expression, std::vector<ExpressionNode>& nodes,
-                  CompiledColor& color, std::vector<lamp::live::Diagnostic>& diagnostics,
-                  uint32_t sourceLine = 0) {
+bool compileColor(const std::string& expression, ExpressionCompiler& compiler, CompiledColor& color,
+                  std::vector<lamp::live::Diagnostic>& diagnostics, uint32_t sourceLine = 0) {
   const std::string trimmed = trim(expression);
   if ((trimmed.rfind("rgb(", 0) != 0 && trimmed.rfind("hsv(", 0) != 0) || trimmed.back() != ')') {
     diagnostics.push_back(makeDiagnostic(sourceLine, "Поддерживаются только rgb(...) и hsv(...)"));
@@ -434,7 +525,6 @@ bool compileColor(const std::string& expression, std::vector<ExpressionNode>& no
     return false;
   }
 
-  ExpressionCompiler compiler(nodes);
   for (size_t index = 0; index < 3U; ++index) {
     if (!compiler.compile(arguments[index], color.channels[index], diagnostics, sourceLine)) {
       return false;
@@ -444,123 +534,100 @@ bool compileColor(const std::string& expression, std::vector<ExpressionNode>& no
   return true;
 }
 
-CompiledSprite compileSprite(const lamp::live::dsl::SpriteDeclaration& sprite,
-                             const lamp::live::dsl::Program& program) {
-  CompiledSprite compiledSprite;
+// Evaluates a constant color expression (palette entries) with the same rules as layer colors.
+bool evaluateStaticColor(const std::string& expression, lamp::Rgb& rgb,
+                         std::vector<lamp::live::Diagnostic>& diagnostics, uint32_t sourceLine) {
+  std::vector<ExpressionNode> scratch;
+  ExpressionCompiler compiler(scratch);
+  CompiledColor color;
+  if (!compileColor(expression, compiler, color, diagnostics, sourceLine)) {
+    return false;
+  }
+  std::vector<float> values(scratch.size(), 0.0f);
+  const PixelContext context;
+  for (size_t i = 0; i < scratch.size(); ++i) {
+    values[i] = evaluateOp(scratch[i], values.data(), context, []() { return 0U; });
+  }
+  rgb = resolveColor(color, values.data());
+  return true;
+}
+
+bool compileSprite(const lamp::live::dsl::SpriteDeclaration& sprite,
+                   const lamp::live::dsl::Program& program, CompiledSprite& compiledSprite,
+                   std::vector<lamp::live::Diagnostic>& diagnostics) {
   compiledSprite.name = sprite.name;
 
-  // Build palette map if sprite references a palette
-  std::unordered_map<char, std::string> paletteColors;
+  // Resolve palette colors once.
+  std::unordered_map<char, lamp::Rgb> paletteColors;
   if (!sprite.paletteName.empty()) {
-    compiledSprite.hasPalette = true;
-    for (const auto& pal : program.palettes) {
-      if (pal.name == sprite.paletteName) {
-        for (const auto& entry : pal.entries) {
-          paletteColors[entry.key] = entry.colorExpression;
-        }
+    const lamp::live::dsl::PaletteDeclaration* palette = nullptr;
+    for (const auto& candidate : program.palettes) {
+      if (candidate.name == sprite.paletteName) {
+        palette = &candidate;
         break;
       }
     }
+    if (palette == nullptr) {
+      diagnostics.push_back(makeDiagnostic(0, "Не найдена палитра: " + sprite.paletteName));
+      return false;
+    }
+    compiledSprite.hasPalette = true;
+    for (const auto& entry : palette->entries) {
+      lamp::Rgb rgb{255, 255, 255};
+      if (!evaluateStaticColor(entry.colorExpression, rgb, diagnostics, 0)) {
+        return false;
+      }
+      paletteColors[entry.key] = rgb;
+    }
   }
 
-  // Helper: parse rgb(r,g,b) or hsv(h,s,v) into 8-bit RGB
-  auto parsePaletteColor = [](const std::string& expr, uint8_t& r, uint8_t& g, uint8_t& b) -> bool {
-    if (expr.find("rgb(") == 0) {
-      int ri = 0, gi = 0, bi = 0;
-      if (sscanf(expr.c_str(), "rgb(%d, %d, %d)", &ri, &gi, &bi) == 3) {
-        r = static_cast<uint8_t>(std::max(0, std::min(255, ri)));
-        g = static_cast<uint8_t>(std::max(0, std::min(255, gi)));
-        b = static_cast<uint8_t>(std::max(0, std::min(255, bi)));
-        return true;
-      }
-    } else if (expr.find("hsv(") == 0) {
-      int hi = 0, si = 0, vi = 0;
-      if (sscanf(expr.c_str(), "hsv(%d, %d, %d)", &hi, &si, &vi) == 3) {
-        // Simple HSV→RGB for integer values (h=0-360, s=0-100, v=0-100)
-        float h = static_cast<float>(hi % 360) / 60.0f;
-        float s = static_cast<float>(std::max(0, std::min(100, si))) / 100.0f;
-        float v = static_cast<float>(std::max(0, std::min(100, vi))) / 100.0f;
-        int hiIdx = static_cast<int>(h);
-        float f = h - static_cast<float>(hiIdx);
-        float p = v * (1.0f - s);
-        float q = v * (1.0f - s * f);
-        float t = v * (1.0f - s * (1.0f - f));
-        float rf = 0, gf = 0, bf = 0;
-        switch (hiIdx % 6) {
-          case 0: rf = v; gf = t; bf = p; break;
-          case 1: rf = q; gf = v; bf = p; break;
-          case 2: rf = p; gf = v; bf = t; break;
-          case 3: rf = p; gf = q; bf = v; break;
-          case 4: rf = t; gf = p; bf = v; break;
-          case 5: rf = v; gf = p; bf = q; break;
-        }
-        r = static_cast<uint8_t>(rf * 255.0f);
-        g = static_cast<uint8_t>(gf * 255.0f);
-        b = static_cast<uint8_t>(bf * 255.0f);
-        return true;
-      }
-    }
-    return false;
-  };
-
-  auto parseBitmap = [&](const std::string& bitmap, CompiledSprite& cs) {
+  const auto parseBitmap = [&](const std::string& bitmap, std::vector<CompiledSpritePixel>& pixels,
+                               int16_t& width, int16_t& height) {
     int16_t y = 0;
     int16_t maxWidth = 0;
-    std::string currentLine;
+    int16_t lineWidth = 0;
     for (char ch : bitmap) {
       if (ch == '\n') {
-        maxWidth = std::max(maxWidth, static_cast<int16_t>(currentLine.size()));
+        maxWidth = std::max(maxWidth, lineWidth);
         ++y;
-        currentLine.clear();
+        lineWidth = 0;
         continue;
       }
-      const int16_t x = static_cast<int16_t>(currentLine.size());
-      currentLine.push_back(ch);
+      const int16_t x = lineWidth;
+      ++lineWidth;
       if (ch != '.' && ch != ' ' && ch != '\t') {
         CompiledSpritePixel pixel;
         pixel.x = x;
         pixel.y = y;
-        // Resolve palette color if available
         if (!paletteColors.empty()) {
-          auto it = paletteColors.find(ch);
+          const auto it = paletteColors.find(ch);
           if (it != paletteColors.end()) {
-            uint8_t pr = 255, pg = 255, pb = 255;
-            if (parsePaletteColor(it->second, pr, pg, pb)) {
-              pixel.pr = pr;
-              pixel.pg = pg;
-              pixel.pb = pb;
-              pixel.hasPixelColor = true;
-            }
+            pixel.pr = it->second.r;
+            pixel.pg = it->second.g;
+            pixel.pb = it->second.b;
+            pixel.hasPixelColor = true;
           }
         }
-        cs.pixels.push_back(pixel);
+        pixels.push_back(pixel);
       }
     }
-    maxWidth = std::max(maxWidth, static_cast<int16_t>(currentLine.size()));
-    cs.width = std::max(cs.width, maxWidth);
-    cs.height = std::max(cs.height, static_cast<int16_t>(y + 1));
+    maxWidth = std::max(maxWidth, lineWidth);
+    width = std::max(width, maxWidth);
+    height = std::max(height, static_cast<int16_t>(y + 1));
   };
 
   if (!sprite.frames.empty()) {
-    // Multi-frame sprite
     for (const lamp::live::dsl::SpriteFrameDeclaration& frame : sprite.frames) {
-      CompiledSprite frameSprite;
-      frameSprite.name = frame.name;
-      parseBitmap(frame.bitmap, frameSprite);
-      compiledSprite.frames.push_back(frameSprite.pixels);
-      compiledSprite.width = std::max(compiledSprite.width, frameSprite.width);
-      compiledSprite.height = std::max(compiledSprite.height, frameSprite.height);
+      std::vector<CompiledSpritePixel> framePixels;
+      parseBitmap(frame.bitmap, framePixels, compiledSprite.width, compiledSprite.height);
+      compiledSprite.frames.push_back(std::move(framePixels));
     }
-    // Copy frame 0 as default pixels for backward compat (D-04)
-    if (!compiledSprite.frames.empty()) {
-      compiledSprite.pixels = compiledSprite.frames[0];
-    }
+    compiledSprite.pixels = compiledSprite.frames[0];
   } else {
-    // Single-bitmap sprite (backward compat, D-04)
-    parseBitmap(sprite.bitmap, compiledSprite);
+    parseBitmap(sprite.bitmap, compiledSprite.pixels, compiledSprite.width, compiledSprite.height);
   }
 
-  return compiledSprite;
+  return true;
 }
 
 CompiledSprite compileText(const lamp::live::dsl::TextDeclaration& text) {
@@ -598,238 +665,245 @@ CompiledSprite compileText(const lamp::live::dsl::TextDeclaration& text) {
   return compiledSprite;
 }
 
-}  // namespace
-
-void replaceAll(std::string& str, const std::string& from, const std::string& to) {
-  if (from.empty()) return;
-  size_t pos = 0;
-  while ((pos = str.find(from, pos)) != std::string::npos) {
-    str.replace(pos, from.length(), to);
-    pos += to.length();
+// Collects per-pixel nodes reachable from `root` into the layer's shading lists, split by
+// what they depend on: x only, y only, or both/random. `seen` is shared across roots.
+void collectShadingNodes(const std::vector<ExpressionNode>& nodes, int16_t root, CompiledLayer& layer,
+                         std::vector<uint8_t>& seen) {
+  if (root < 0 || static_cast<size_t>(root) >= nodes.size() || !nodes[static_cast<size_t>(root)].perPixel) {
+    return;
+  }
+  std::vector<int16_t> stack;
+  stack.push_back(root);
+  while (!stack.empty()) {
+    const int16_t index = stack.back();
+    stack.pop_back();
+    if (index < 0) continue;
+    const ExpressionNode& node = nodes[static_cast<size_t>(index)];
+    if (!node.perPixel || seen[static_cast<size_t>(index)]) continue;
+    seen[static_cast<size_t>(index)] = 1;
+    if (node.deps == kDepX) {
+      layer.xNodes.push_back(index);
+    } else if (node.deps == kDepY) {
+      layer.yNodes.push_back(index);
+    } else {
+      layer.pixelNodes.push_back(index);
+    }
+    for (int slot = 0; slot < 4; ++slot) {
+      if (node.children[slot] >= 0) stack.push_back(node.children[slot]);
+    }
   }
 }
 
-bool evaluateComparison(int val, int bound, const std::string& op) {
-  if (op == "<") return val < bound;
-  if (op == "<=") return val <= bound;
-  if (op == ">") return val > bound;
-  if (op == ">=") return val >= bound;
+bool compileExpressionOrDefault(ExpressionCompiler& compiler, const std::string& expression,
+                                const char* fallback, int16_t& target,
+                                std::vector<lamp::live::Diagnostic>& diagnostics, uint32_t line) {
+  return compiler.compile(expression.empty() ? fallback : expression, target, diagnostics, line);
+}
+
+bool compileLayer(const lamp::live::dsl::LayerDeclaration& layer, const std::string& nameSuffix,
+                  CompiledProgram& compiled,
+                  const std::unordered_map<std::string, size_t>& spriteIndexByName,
+                  ExpressionCompiler& compiler, std::vector<lamp::live::Diagnostic>& diagnostics) {
+  CompiledLayer compiledLayer;
+  compiledLayer.name = layer.name + nameSuffix;
+
+  const auto spriteIt = spriteIndexByName.find(layer.spriteName);
+  if (spriteIt == spriteIndexByName.end()) {
+    diagnostics.push_back(makeDiagnostic(layer.useLine,
+        layer.spriteName.empty() ? "В слое " + layer.name + " не указан use <sprite>"
+                                 : "Не найден sprite: " + layer.spriteName));
+    return false;
+  }
+  compiledLayer.spriteIndex = static_cast<uint16_t>(spriteIt->second);
+
+  if (!compileColor(layer.colorExpression.empty() ? "rgb(255, 255, 255)" : layer.colorExpression,
+                    compiler, compiledLayer.color, diagnostics, layer.colorLine)) {
+    return false;
+  }
+  if (!compileBlendMode(layer.blendMode, compiledLayer.blendMode, diagnostics, layer.blendLine)) {
+    return false;
+  }
+  if (!compileExpressionOrDefault(compiler, layer.xExpression, "0", compiledLayer.xExpression, diagnostics,
+                                  layer.xLine) ||
+      !compileExpressionOrDefault(compiler, layer.yExpression, "0", compiledLayer.yExpression, diagnostics,
+                                  layer.yLine) ||
+      !compileExpressionOrDefault(compiler, layer.scaleExpression, "1", compiledLayer.scaleExpression,
+                                  diagnostics, layer.scaleLine) ||
+      !compileExpressionOrDefault(compiler, layer.rotationExpression, "0", compiledLayer.rotationExpression,
+                                  diagnostics, layer.rotationLine) ||
+      !compileExpressionOrDefault(compiler, layer.visibleExpression, "1", compiledLayer.visibleExpression,
+                                  diagnostics, layer.visibleLine)) {
+    return false;
+  }
+
+  if (!layer.frameExpression.empty() &&
+      !compiler.compile(layer.frameExpression, compiledLayer.frameExpression, diagnostics, layer.frameLine)) {
+    return false;
+  }
+  if (!layer.zExpression.empty() &&
+      !compiler.compile(layer.zExpression, compiledLayer.zExpression, diagnostics, layer.zLine)) {
+    return false;
+  }
+  if (!layer.alphaExpression.empty() &&
+      !compiler.compile(layer.alphaExpression, compiledLayer.alphaExpression, diagnostics, layer.alphaLine)) {
+    return false;
+  }
+  if (!layer.smoothExpression.empty()) {
+    int16_t smoothIndex = -1;
+    if (!compiler.compile(layer.smoothExpression, smoothIndex, diagnostics, layer.smoothLine)) {
+      return false;
+    }
+    const ExpressionNode& node = compiled.expressions[static_cast<size_t>(smoothIndex)];
+    if (node.op != ExpressionOp::kConstant) {
+      diagnostics.push_back(makeDiagnostic(layer.smoothLine, "smooth поддерживает только константы 0 или 1"));
+      return false;
+    }
+    compiledLayer.smooth = node.constant != 0.0f;
+  }
+
+  std::vector<uint8_t> seen(compiled.expressions.size(), 0);
+  for (int channel = 0; channel < 3; ++channel) {
+    collectShadingNodes(compiled.expressions, compiledLayer.color.channels[channel], compiledLayer, seen);
+  }
+  collectShadingNodes(compiled.expressions, compiledLayer.alphaExpression, compiledLayer, seen);
+  // Ascending order respects dependencies: children always precede their parents.
+  std::sort(compiledLayer.xNodes.begin(), compiledLayer.xNodes.end());
+  std::sort(compiledLayer.yNodes.begin(), compiledLayer.yNodes.end());
+  std::sort(compiledLayer.pixelNodes.begin(), compiledLayer.pixelNodes.end());
+
+  compiled.layers.push_back(std::move(compiledLayer));
+  return true;
+}
+
+bool evaluateComparison(int value, int bound, const std::string& op) {
+  if (op == "<") return value < bound;
+  if (op == "<=") return value <= bound;
+  if (op == ">") return value > bound;
+  if (op == ">=") return value >= bound;
   return false;
 }
+
+}  // namespace
 
 bool Compiler::compile(const dsl::Program& program, CompiledProgram& compiledProgram,
                        std::vector<lamp::live::Diagnostic>& diagnostics) const {
   CompiledProgram compiled;
   compiled.effectName = program.effectName;
 
+  std::unordered_map<std::string, size_t> spriteIndexByName;
   for (const lamp::live::dsl::SpriteDeclaration& sprite : program.sprites) {
-    compiled.sprites.push_back(compileSprite(sprite, program));
+    CompiledSprite compiledSprite;
+    if (!compileSprite(sprite, program, compiledSprite, diagnostics)) {
+      return false;
+    }
+    spriteIndexByName[sprite.name] = compiled.sprites.size();
+    compiled.sprites.push_back(std::move(compiledSprite));
   }
 
   for (const lamp::live::dsl::TextDeclaration& text : program.texts) {
+    spriteIndexByName[text.name] = compiled.sprites.size();
     compiled.sprites.push_back(compileText(text));
   }
 
   ExpressionCompiler expressionCompiler(compiled.expressions);
 
-  // Compile clock block (D-08, D-09, D-10)
+  // Clock block (D-08, D-09, D-10)
   if (program.clockBlock && program.clockBlock->hasBlock) {
+    const dsl::ClockBlock& clock = *program.clockBlock;
     compiled.clockConfig.enabled = true;
-    if (!program.clockBlock->enabledExpression.empty()) {
-      const std::string trimmedEnabled = trim(program.clockBlock->enabledExpression);
+    if (!clock.enabledExpression.empty()) {
+      const std::string trimmedEnabled = trim(clock.enabledExpression);
       if (trimmedEnabled == "0") {
         compiled.clockConfig.enabled = false;
       } else if (trimmedEnabled != "1") {
-        diagnostics.push_back(makeDiagnostic(program.clockBlock->enabledLine,
+        diagnostics.push_back(makeDiagnostic(clock.enabledLine,
             "clock.enabled поддерживает только 0 или 1 (константы)"));
-      }
-    }
-    if (!program.clockBlock->blendMode.empty()) {
-      if (!compileBlendMode(program.clockBlock->blendMode, compiled.clockConfig.blendMode,
-                            diagnostics, program.clockBlock->blendLine)) {
         return false;
       }
     }
-    if (!program.clockBlock->zExpression.empty()) {
-      if (!expressionCompiler.compile(program.clockBlock->zExpression,
-                                      compiled.clockConfig.zExpression, diagnostics,
-                                      program.clockBlock->zLine)) {
-        return false;
-      }
+    if (!clock.blendMode.empty() &&
+        !compileBlendMode(clock.blendMode, compiled.clockConfig.blendMode, diagnostics, clock.blendLine)) {
+      return false;
     }
-    if (!program.clockBlock->alphaExpression.empty()) {
-      if (!expressionCompiler.compile(program.clockBlock->alphaExpression,
-                                      compiled.clockConfig.alphaExpression, diagnostics,
-                                      program.clockBlock->alphaLine)) {
-        return false;
-      }
+    if (!clock.zExpression.empty() &&
+        !expressionCompiler.compile(clock.zExpression, compiled.clockConfig.zExpression, diagnostics,
+                                    clock.zLine)) {
+      return false;
+    }
+    if (!clock.alphaExpression.empty() &&
+        !expressionCompiler.compile(clock.alphaExpression, compiled.clockConfig.alphaExpression,
+                                    diagnostics, clock.alphaLine)) {
+      return false;
     }
   }
 
-  // For-loop unrolling (per D-03)
-  for (const lamp::live::dsl::ForLoopStatement& forLoop : program.forLoops) {
-    int startVal = std::stoi(forLoop.startExpression);
-    int endVal = std::stoi(forLoop.endExpression);
-    int stepVal = std::stoi(forLoop.stepExpression);
+  // Canvas block: persistence between frames.
+  if (program.canvasBlock && program.canvasBlock->hasBlock && !program.canvasBlock->fadeExpression.empty()) {
+    if (!expressionCompiler.compile(program.canvasBlock->fadeExpression, compiled.canvasConfig.fadeExpression,
+                                    diagnostics, program.canvasBlock->fadeLine)) {
+      return false;
+    }
+  }
 
-    // Count iterations
+  // For-loop unrolling (per D-03): the loop variable is bound as a compile-time constant.
+  for (const lamp::live::dsl::ForLoopStatement& forLoop : program.forLoops) {
+    int startVal = 0;
+    int endVal = 0;
+    int stepVal = 0;
+    if (!parseIntegerLiteral(forLoop.startExpression, startVal) ||
+        !parseIntegerLiteral(forLoop.endExpression, endVal) ||
+        !parseIntegerLiteral(forLoop.stepExpression, stepVal)) {
+      diagnostics.push_back(makeDiagnostic(forLoop.line, "Границы цикла for должны быть целыми числами"));
+      return false;
+    }
+    if (stepVal == 0) {
+      diagnostics.push_back(makeDiagnostic(forLoop.line, "Шаг цикла for не может быть нулём"));
+      return false;
+    }
+
     int iterationCount = 0;
-    for (int i = startVal; evaluateComparison(i, endVal, forLoop.comparisonOperator); i += stepVal) {
+    for (int i = startVal; evaluateComparison(i, endVal, forLoop.comparisonOperator) &&
+                           iterationCount <= kMaxUnrolledLayers;
+         i += stepVal) {
       ++iterationCount;
     }
 
-    // Check against MAX_UNROLLED_LAYERS
-    int newLayers = iterationCount * static_cast<int>(forLoop.body.size());
+    const int newLayers = iterationCount * static_cast<int>(forLoop.body.size());
     if (static_cast<int>(compiled.layers.size()) + newLayers > kMaxUnrolledLayers) {
-      diagnostics.push_back(makeDiagnostic(0,
+      diagnostics.push_back(makeDiagnostic(forLoop.line,
         "Слишком много слоёв после развёртки for. Максимум: " +
         std::to_string(kMaxUnrolledLayers)));
       return false;
     }
 
-    // Unroll
-    for (int i = startVal; evaluateComparison(i, endVal, forLoop.comparisonOperator); i += stepVal) {
-      std::string iStr = std::to_string(i);
-      for (lamp::live::dsl::LayerDeclaration layerTemplate : forLoop.body) {
-        layerTemplate.name += "_" + iStr;
-        replaceAll(layerTemplate.xExpression, forLoop.loopVariable, iStr);
-        replaceAll(layerTemplate.yExpression, forLoop.loopVariable, iStr);
-        replaceAll(layerTemplate.colorExpression, forLoop.loopVariable, iStr);
-        replaceAll(layerTemplate.scaleExpression, forLoop.loopVariable, iStr);
-        replaceAll(layerTemplate.rotationExpression, forLoop.loopVariable, iStr);
-        replaceAll(layerTemplate.visibleExpression, forLoop.loopVariable, iStr);
-        replaceAll(layerTemplate.frameExpression, forLoop.loopVariable, iStr);          replaceAll(layerTemplate.zExpression, forLoop.loopVariable, iStr);        // Compile the substituted layer
-        CompiledLayer compiledLayer;
-        compiledLayer.name = layerTemplate.name;
-
-        size_t spriteIndex = compiled.sprites.size();
-        for (size_t idx = 0; idx < compiled.sprites.size(); ++idx) {
-          if (compiled.sprites[idx].name == layerTemplate.spriteName) {
-            spriteIndex = idx;
-            break;
-          }
-        }
-        if (spriteIndex == compiled.sprites.size()) {
-          diagnostics.push_back(makeDiagnostic(0,
-            "Не найден sprite: " + layerTemplate.spriteName));
+    int iteration = 0;
+    for (int i = startVal; evaluateComparison(i, endVal, forLoop.comparisonOperator) && iteration < iterationCount;
+         i += stepVal, ++iteration) {
+      expressionCompiler.bindLoopVariable(forLoop.loopVariable, static_cast<float>(i));
+      const std::string suffix = "_" + std::to_string(i);
+      for (const lamp::live::dsl::LayerDeclaration& layerTemplate : forLoop.body) {
+        if (!compileLayer(layerTemplate, suffix, compiled, spriteIndexByName, expressionCompiler,
+                          diagnostics)) {
+          expressionCompiler.clearLoopVariable();
           return false;
         }
-        compiledLayer.spriteIndex = static_cast<uint16_t>(spriteIndex);
-
-        if (!compileColor(layerTemplate.colorExpression.empty() ? "rgb(255,255,255)"
-                                                                  : layerTemplate.colorExpression,
-                          compiled.expressions, compiledLayer.color, diagnostics,
-                          layerTemplate.colorLine)) {
-          return false;
-        }
-        if (!compileBlendMode(layerTemplate.blendMode.empty() ? "normal" : layerTemplate.blendMode,
-                              compiledLayer.blendMode, diagnostics, layerTemplate.blendLine)) {
-          return false;
-        }
-        if (!expressionCompiler.compile(
-                layerTemplate.xExpression.empty() ? "0" : layerTemplate.xExpression,
-                compiledLayer.xExpression, diagnostics, layerTemplate.xLine) ||
-            !expressionCompiler.compile(
-                layerTemplate.yExpression.empty() ? "0" : layerTemplate.yExpression,
-                compiledLayer.yExpression, diagnostics, layerTemplate.yLine) ||
-            !expressionCompiler.compile(
-                layerTemplate.scaleExpression.empty() ? "1" : layerTemplate.scaleExpression,
-                compiledLayer.scaleExpression, diagnostics, layerTemplate.scaleLine) ||
-            !expressionCompiler.compile(
-                layerTemplate.rotationExpression.empty() ? "0"
-                                                         : layerTemplate.rotationExpression,
-                compiledLayer.rotationExpression, diagnostics, layerTemplate.rotationLine) ||
-            !expressionCompiler.compile(
-                layerTemplate.visibleExpression.empty() ? "1" : layerTemplate.visibleExpression,
-                compiledLayer.visibleExpression, diagnostics, layerTemplate.visibleLine)) {
-          return false;
-        }
-
-        // Frame expression for unrolled layers
-        if (!layerTemplate.frameExpression.empty()) {
-          if (!expressionCompiler.compile(layerTemplate.frameExpression,
-                                          compiledLayer.frameExpression, diagnostics,
-                                          layerTemplate.frameLine)) {
-            return false;
-          }
-        }
-
-        // Z-index for unrolled layers
-        if (!layerTemplate.zExpression.empty()) {
-          if (!expressionCompiler.compile(layerTemplate.zExpression,
-                                          compiledLayer.zExpression, diagnostics,
-                                          layerTemplate.zLine)) {
-            return false;
-          }
-        }
-
-        compiled.layers.push_back(compiledLayer);
       }
     }
+    expressionCompiler.clearLoopVariable();
   }
 
-  // Compile top-level layers (those not inside for-loops)
   for (const lamp::live::dsl::LayerDeclaration& layer : program.layers) {
-    CompiledLayer compiledLayer;
-    compiledLayer.name = layer.name;
-
-    size_t spriteIndex = compiled.sprites.size();
-    for (size_t index = 0; index < compiled.sprites.size(); ++index) {
-      if (compiled.sprites[index].name == layer.spriteName) {
-        spriteIndex = index;
-        break;
-      }
-    }
-    if (spriteIndex == compiled.sprites.size()) {
-      diagnostics.push_back(makeDiagnostic(0, "Не найден sprite: " + layer.spriteName));
+    if (static_cast<int>(compiled.layers.size()) >= kMaxUnrolledLayers) {
+      diagnostics.push_back(makeDiagnostic(layer.useLine,
+        "Слишком много слоёв. Максимум: " + std::to_string(kMaxUnrolledLayers)));
       return false;
     }
-    compiledLayer.spriteIndex = static_cast<uint16_t>(spriteIndex);
-
-    if (!layer.colorExpression.empty()) {
-      if (!compileColor(layer.colorExpression, compiled.expressions, compiledLayer.color, diagnostics,
-                        layer.colorLine)) {
-        return false;
-      }
-    }
-    if (!compileBlendMode(layer.blendMode.empty() ? "normal" : layer.blendMode,
-                          compiledLayer.blendMode, diagnostics, layer.blendLine)) {
+    if (!compileLayer(layer, "", compiled, spriteIndexByName, expressionCompiler, diagnostics)) {
       return false;
     }
-    if (!expressionCompiler.compile(layer.xExpression.empty() ? "0" : layer.xExpression,
-                                    compiledLayer.xExpression, diagnostics, layer.xLine) ||
-        !expressionCompiler.compile(layer.yExpression.empty() ? "0" : layer.yExpression,
-                                    compiledLayer.yExpression, diagnostics, layer.yLine) ||
-        !expressionCompiler.compile(layer.scaleExpression.empty() ? "1" : layer.scaleExpression,
-                                    compiledLayer.scaleExpression, diagnostics, layer.scaleLine) ||
-        !expressionCompiler.compile(layer.rotationExpression.empty() ? "0" : layer.rotationExpression,
-                                    compiledLayer.rotationExpression, diagnostics,
-                                    layer.rotationLine) ||
-        !expressionCompiler.compile(layer.visibleExpression.empty() ? "1" : layer.visibleExpression,
-                                    compiledLayer.visibleExpression, diagnostics, layer.visibleLine)) {
-      return false;
-    }
-
-    // Frame expression (per D-02)
-    if (!layer.frameExpression.empty()) {
-      if (!expressionCompiler.compile(layer.frameExpression, compiledLayer.frameExpression,
-                                      diagnostics, layer.frameLine)) {
-        return false;
-      }
-    }
-
-    // Z-index expression (0 = behind clock, 1+ = on top)
-    if (!layer.zExpression.empty()) {
-      if (!expressionCompiler.compile(layer.zExpression, compiledLayer.zExpression,
-                                      diagnostics, layer.zLine)) {
-        return false;
-      }
-    }
-
-    compiled.layers.push_back(compiledLayer);
   }
 
-  compiledProgram = compiled;
+  compiledProgram = std::move(compiled);
   return true;
 }
 

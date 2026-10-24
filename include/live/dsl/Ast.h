@@ -46,6 +46,8 @@ struct LayerDeclaration {
   std::string visibleExpression;
   std::string frameExpression;
   std::string zExpression;
+  std::string alphaExpression;
+  std::string smoothExpression;
   uint32_t colorLine = 0;
   uint32_t xLine = 0;
   uint32_t yLine = 0;
@@ -55,6 +57,9 @@ struct LayerDeclaration {
   uint32_t visibleLine = 0;
   uint32_t frameLine = 0;
   uint32_t zLine = 0;
+  uint32_t alphaLine = 0;
+  uint32_t smoothLine = 0;
+  uint32_t useLine = 0;
 };
 
 struct ForLoopStatement {
@@ -63,6 +68,7 @@ struct ForLoopStatement {
   std::string endExpression;
   std::string stepExpression;
   std::string comparisonOperator;
+  uint32_t line = 0;
   std::vector<LayerDeclaration> body;
 };
 
@@ -78,6 +84,12 @@ struct ClockBlock {
   uint32_t alphaLine = 0;
 };
 
+struct CanvasBlock {
+  bool hasBlock = false;
+  std::string fadeExpression;
+  uint32_t fadeLine = 0;
+};
+
 struct Program {
   std::string effectName;
   std::vector<PaletteDeclaration> palettes;
@@ -85,9 +97,10 @@ struct Program {
   std::vector<TextDeclaration> texts;
   std::vector<LayerDeclaration> layers;
   std::vector<ForLoopStatement> forLoops;
-  // Heap-allocated to avoid stack overflow in parseProgram()
+  // Heap-allocated to keep the parser's stack frame small on the device.
   std::unique_ptr<ClockBlock> clockBlock;
-  Program() : clockBlock(new ClockBlock()) {}
+  std::unique_ptr<CanvasBlock> canvasBlock;
+  Program() : clockBlock(new ClockBlock()), canvasBlock(new CanvasBlock()) {}
 };
 
 }  // namespace lamp::live::dsl
