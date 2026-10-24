@@ -37,7 +37,7 @@ jobs:
         run: npm ci
 
       - name: Install PlatformIO
-        run: pip install platformio
+        run: pip install platformio esptool
 
       - name: Build firmware
         run: pio run -e ${{ matrix.target.environment }}
@@ -47,8 +47,18 @@ jobs:
         run: |
           set -euo pipefail
           ASSET_NAME="mylamp-${{ matrix.target.hardware_type }}-${GITHUB_REF_NAME}-release.bin"
-          cp ".pio/build/${{ matrix.target.environment }}/firmware.bin" "$ASSET_NAME"
+          FULL_NAME="mylamp-${{ matrix.target.hardware_type }}-${GITHUB_REF_NAME}-full.bin"
+          BUILD_DIR=".pio/build/${{ matrix.target.environment }}"
+          cp "$BUILD_DIR/firmware.bin" "$ASSET_NAME"
           sha256sum "$ASSET_NAME" > "$ASSET_NAME.sha256"
+          # Full image for a blank board: bootloader + partition table + OTA data + app, flashed at 0x0.
+          esptool.py --chip esp32c3 merge_bin -o "$FULL_NAME"             --flash_mode dio --flash_freq 80m --flash_size 4MB             0x0 "$BUILD_DIR/bootloader.bin"             0x8000 "$BUILD_DIR/partitions.bin"             0xe000 "$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin"             0x10000 "$BUILD_DIR/firmware.bin"
+          sha256sum "$FULL_NAME" > "$FULL_NAME.sha256"
+          # Update image for an already flashed lamp: OTA data + app from 0xe000, so NVS
+          # (Wi-Fi, time zone, brightness) and LittleFS (presets) are left untouched.
+          UPDATE_NAME="mylamp-${{ matrix.target.hardware_type }}-${GITHUB_REF_NAME}-update.bin"
+          esptool.py --chip esp32c3 merge_bin -o "$UPDATE_NAME" --target-offset 0xe000             --flash_mode dio --flash_freq 80m --flash_size 4MB             0xe000 "$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin"             0x10000 "$BUILD_DIR/firmware.bin"
+          sha256sum "$UPDATE_NAME" > "$UPDATE_NAME.sha256"
 
       - name: Publish release assets
         uses: softprops/action-gh-release@v2
@@ -58,3 +68,7 @@ jobs:
           files: |
             mylamp-${{ matrix.target.hardware_type }}-${{ github.ref_name }}-release.bin
             mylamp-${{ matrix.target.hardware_type }}-${{ github.ref_name }}-release.bin.sha256
+            mylamp-${{ matrix.target.hardware_type }}-${{ github.ref_name }}-full.bin
+            mylamp-${{ matrix.target.hardware_type }}-${{ github.ref_name }}-full.bin.sha256
+            mylamp-${{ matrix.target.hardware_type }}-${{ github.ref_name }}-update.bin
+            mylamp-${{ matrix.target.hardware_type }}-${{ github.ref_name }}-update.bin.sha256

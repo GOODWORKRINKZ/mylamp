@@ -39,7 +39,7 @@ jobs:
         run: npm ci
 
       - name: Install PlatformIO
-        run: pip install platformio
+        run: pip install platformio esptool
 
       - name: Compute dev build version
         id: version
@@ -65,8 +65,18 @@ jobs:
         run: |
           set -euo pipefail
           ASSET_NAME="mylamp-${{ matrix.target.hardware_type }}-dev-${{ steps.version.outputs.build_version }}.bin"
-          cp ".pio/build/${{ matrix.target.environment }}/firmware.bin" "$ASSET_NAME"
+          FULL_NAME="mylamp-${{ matrix.target.hardware_type }}-dev-${{ steps.version.outputs.build_version }}-full.bin"
+          BUILD_DIR=".pio/build/${{ matrix.target.environment }}"
+          cp "$BUILD_DIR/firmware.bin" "$ASSET_NAME"
           sha256sum "$ASSET_NAME" > "$ASSET_NAME.sha256"
+          # Full image for a blank board: bootloader + partition table + OTA data + app, flashed at 0x0.
+          esptool.py --chip esp32c3 merge_bin -o "$FULL_NAME"             --flash_mode dio --flash_freq 80m --flash_size 4MB             0x0 "$BUILD_DIR/bootloader.bin"             0x8000 "$BUILD_DIR/partitions.bin"             0xe000 "$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin"             0x10000 "$BUILD_DIR/firmware.bin"
+          sha256sum "$FULL_NAME" > "$FULL_NAME.sha256"
+          # Update image for an already flashed lamp: OTA data + app from 0xe000, so NVS
+          # (Wi-Fi, time zone, brightness) and LittleFS (presets) are left untouched.
+          UPDATE_NAME="mylamp-${{ matrix.target.hardware_type }}-dev-${{ steps.version.outputs.build_version }}-update.bin"
+          esptool.py --chip esp32c3 merge_bin -o "$UPDATE_NAME" --target-offset 0xe000             --flash_mode dio --flash_freq 80m --flash_size 4MB             0xe000 "$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin"             0x10000 "$BUILD_DIR/firmware.bin"
+          sha256sum "$UPDATE_NAME" > "$UPDATE_NAME.sha256"
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
@@ -75,6 +85,10 @@ jobs:
           path: |
             mylamp-${{ matrix.target.hardware_type }}-dev-${{ steps.version.outputs.build_version }}.bin
             mylamp-${{ matrix.target.hardware_type }}-dev-${{ steps.version.outputs.build_version }}.bin.sha256
+            mylamp-${{ matrix.target.hardware_type }}-dev-${{ steps.version.outputs.build_version }}-full.bin
+            mylamp-${{ matrix.target.hardware_type }}-dev-${{ steps.version.outputs.build_version }}-full.bin.sha256
+            mylamp-${{ matrix.target.hardware_type }}-dev-${{ steps.version.outputs.build_version }}-update.bin
+            mylamp-${{ matrix.target.hardware_type }}-dev-${{ steps.version.outputs.build_version }}-update.bin.sha256
 
       - name: Publish dev prerelease
         uses: softprops/action-gh-release@v2
@@ -86,3 +100,7 @@ jobs:
           files: |
             mylamp-${{ matrix.target.hardware_type }}-dev-${{ steps.version.outputs.build_version }}.bin
             mylamp-${{ matrix.target.hardware_type }}-dev-${{ steps.version.outputs.build_version }}.bin.sha256
+            mylamp-${{ matrix.target.hardware_type }}-dev-${{ steps.version.outputs.build_version }}-full.bin
+            mylamp-${{ matrix.target.hardware_type }}-dev-${{ steps.version.outputs.build_version }}-full.bin.sha256
+            mylamp-${{ matrix.target.hardware_type }}-dev-${{ steps.version.outputs.build_version }}-update.bin
+            mylamp-${{ matrix.target.hardware_type }}-dev-${{ steps.version.outputs.build_version }}-update.bin.sha256
