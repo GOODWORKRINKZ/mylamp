@@ -27,9 +27,10 @@
 #include "network/WiFiSupervisor.h"
 #include "live/runtime/RuntimeContext.h"
 #include "live/PresetRepository.h"
-#include "sensors/ArduinoAht30SensorSource.h"
+#include "sensors/Aht30Source.h"
 #include "sensors/ISensorSource.h"
 #include "sensors/SensorRuntimeService.h"
+#include "sensors/WireBus.h"
 #include "settings/AppSettings.h"
 #include "settings/AppSettingsPersistence.h"
 #include "settings/PreferencesSettingsBackend.h"
@@ -90,7 +91,8 @@ lamp::network::LampAnnouncement g_announcement;
 lamp::time::HttpTimeSource g_timeSource;
 lamp::time::SystemClock g_systemClock;
 lamp::time::LampClock g_clock(g_timeSource, g_systemClock);
-lamp::sensors::ArduinoAht30SensorSource g_sensorSource;
+lamp::sensors::WireBus g_i2cBus;
+lamp::sensors::Aht30Source g_sensorSource(g_i2cBus);
 lamp::sensors::SensorRuntimeService g_sensorRuntimeService;
 lamp::sensors::RuntimeSensorState g_sensorState;
 lamp::update::ArduinoGitHubReleaseSource g_releaseSource(lamp::BuildInfo::githubRepo);
@@ -634,7 +636,9 @@ void setup() {
   }
   g_bootHealth = lamp::update::BootHealth(onProbation);
   connectWebServer();
-  refreshSensorState();
+  refreshSensorState();  // Starts the first measurement; the loop picks it up at once.
+  g_lastSensorRefreshMs = millis() - lamp::config::kSensorRefreshIntervalMs +
+                          lamp::sensors::Aht30Source::kMeasuringMs;
   g_wifi.configure(g_settings.network, millis());
   applyNetworkState();
   g_webServer.begin();
