@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 namespace lamp::config {
@@ -36,12 +37,14 @@ static constexpr uint8_t kMaxBrightness = 96;
 
 static constexpr char kAccessPointPrefix[] = "MYLAMP";
 static constexpr char kAccessPointPassword[] = "12345678";
+static constexpr char kHostName[] = "mylamp";  // http://mylamp.local
 static constexpr char kTimeZone[] = "UTC0";
 static constexpr char kNtpPrimaryServer[] = "0.ru.pool.ntp.org";
 static constexpr char kNtpSecondaryServer[] = "1.ru.pool.ntp.org";
 
-static constexpr uint32_t kWiFiConnectTimeoutMs = 10000;
-static constexpr uint16_t kWiFiPollIntervalMs = 250;
+static constexpr uint32_t kWiFiTickIntervalMs = 250;
+// The answer to "save" has to reach the browser before the lamp leaves the network.
+static constexpr uint32_t kNetworkChangeDelayMs = 500;
 static constexpr uint32_t kTimeRefreshIntervalMs = 1000;
 static constexpr uint32_t kSensorRefreshIntervalMs = 5000;
 static constexpr uint8_t kSensorStaleReadLimit = 12;
@@ -53,6 +56,7 @@ static constexpr uint32_t kLoopWatchdogSeconds = 120;
 // Checking a chain of certificates goes deep; the default of 8 KB leaves too little.
 static constexpr uint32_t kLoopStackBytes = 12 * 1024;
 static constexpr uint32_t kProgressFrameIntervalMs = 250;
+static constexpr size_t kLogBufferBytes = 1024;
 
 // Live DSL safety limits: maximum syntactic nesting (parentheses / function calls)
 // inside one expression. Keeps the recursive-descent parser within the loop task stack.

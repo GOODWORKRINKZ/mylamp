@@ -18,8 +18,8 @@ void test_status_json_contains_build_and_runtime_fields() {
   snapshot.updateState = "idle";
   snapshot.availableVersion = "";
   snapshot.updateError = "";
-  snapshot.networkMode = "ap";
-  snapshot.networkStatus = "AP: MYLAMP";
+  snapshot.network.mode = "ap";
+  snapshot.network.statusLine = "AP: MYLAMP";
   snapshot.clockStatus = "Clock: unavailable";
   snapshot.currentTime = "";
   snapshot.sensorStatus = "Sensor: unavailable";
@@ -74,8 +74,8 @@ void test_status_json_escapes_quotes_and_backslashes() {
   snapshot.updateState = "error";
   snapshot.availableVersion = "v0.2.0";
   snapshot.updateError = "checksum \"mismatch\"";
-  snapshot.networkMode = "client";
-  snapshot.networkStatus = "IP: \"192.168.1.55\"";
+  snapshot.network.mode = "client";
+  snapshot.network.statusLine = "IP: \"192.168.1.55\"";
   snapshot.clockStatus = "Clock: NTP";
   snapshot.currentTime = "12:34:56";
   snapshot.sensorStatus = "Sensor: ok";
@@ -128,6 +128,28 @@ void test_status_json_is_one_valid_object_with_health_fields() {
   TEST_ASSERT_EQUAL_INT(-61, document["wifiRssiDbm"].as<int>());
 }
 
+void test_status_json_tells_everything_about_the_network() {
+  lamp::web::StatusSnapshot snapshot;
+  snapshot.network.mode = "ap";
+  snapshot.network.statusLine = "AP: MYLAMP";
+  snapshot.network.link = "fallback";
+  snapshot.network.address = "192.168.4.1";
+  snapshot.network.problem = "network-not-found";
+  snapshot.network.homeNetwork = "Дом \"2\"";
+  snapshot.network.ownNetwork = "MYLAMP";
+
+  DynamicJsonDocument document(4096);
+  TEST_ASSERT_TRUE(deserializeJson(document, lamp::web::buildStatusJson(snapshot)) ==
+                   DeserializationError::Ok);
+  TEST_ASSERT_EQUAL_STRING("ap", document["networkMode"].as<const char*>());
+  TEST_ASSERT_EQUAL_STRING("AP: MYLAMP", document["networkStatus"].as<const char*>());
+  TEST_ASSERT_EQUAL_STRING("fallback", document["networkLink"].as<const char*>());
+  TEST_ASSERT_EQUAL_STRING("192.168.4.1", document["networkAddress"].as<const char*>());
+  TEST_ASSERT_EQUAL_STRING("network-not-found", document["networkProblem"].as<const char*>());
+  TEST_ASSERT_EQUAL_STRING("Дом \"2\"", document["homeNetwork"].as<const char*>());
+  TEST_ASSERT_EQUAL_STRING("MYLAMP", document["ownNetwork"].as<const char*>());
+}
+
 void test_status_json_has_no_signal_level_without_a_station_link() {
   DynamicJsonDocument document(4096);
   TEST_ASSERT_TRUE(deserializeJson(document,
@@ -146,6 +168,7 @@ int main(int argc, char** argv) {
   RUN_TEST(test_status_json_contains_build_and_runtime_fields);
   RUN_TEST(test_status_json_escapes_quotes_and_backslashes);
   RUN_TEST(test_status_json_is_one_valid_object_with_health_fields);
+  RUN_TEST(test_status_json_tells_everything_about_the_network);
   RUN_TEST(test_status_json_has_no_signal_level_without_a_station_link);
   return UNITY_END();
 }

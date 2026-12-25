@@ -134,6 +134,10 @@ void LampWebServer::setSettingsCallbacks(SettingsGetter getter, SettingsSaver sa
   saveSettings_ = saver;
 }
 
+void LampWebServer::setNetworkSavedCallback(std::function<void()> onNetworkSaved) {
+  onNetworkSaved_ = std::move(onNetworkSaved);
+}
+
 void LampWebServer::setPresetServices(live::PresetRepository* repository,
                                       live::runtime::LiveProgramService* runtimeService) {
   presetRepository_ = repository;
@@ -253,16 +257,21 @@ void LampWebServer::handleUpdateNetworkSettings() {
   }
 
   settings::AppSettings settings = getSettings_();
+  std::string error;
   const bool applied = applyNetworkSettingsUpdate(
       server_.arg("mode").c_str(), server_.arg("accessPointName").c_str(),
-      server_.arg("clientSsid").c_str(), server_.arg("clientPassword").c_str(), settings);
+      server_.arg("clientSsid").c_str(), server_.arg("clientPassword").c_str(), settings,
+      error);
   if (!applied) {
-    server_.send(400, "application/json", "{\"error\":\"invalid mode\"}");
+    server_.send(400, "application/json", ("{\"error\":\"" + error + "\"}").c_str());
     return;
   }
 
   saveSettings_(settings);
   server_.send(200, "application/json", buildNetworkSettingsJson(settings).c_str());
+  if (onNetworkSaved_) {
+    onNetworkSaved_();
+  }
 }
 
 void LampWebServer::handleGetTimeSettings() {

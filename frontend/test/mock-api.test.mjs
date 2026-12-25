@@ -80,6 +80,100 @@ async function waitForRestart(baseUrl, scenario) {
   return answer.payload;
 }
 
+// The mock lamp gets into the home network, does not get into it, or leaves the page behind,
+// and tells about it with the same words as the real one.
+async function testNetworkMoves(baseUrl) {
+  const openScenario = async (scenario) => {
+    const headers = {
+      "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+      "X-Dev-Scenario": scenario,
+    };
+    await requestJson(baseUrl, "/__dev/reset", "POST", null, headers);
+    return {
+      ask: (path) => requestJson(baseUrl, path, "GET", null, headers),
+      save: (form) => requestJson(baseUrl, "/api/settings/network", "POST", form, headers),
+    };
+  };
+  const followLamp = async (ask) => {
+    const links = [];
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const { statusCode, payload } = await ask("/api/status");
+      links.push(statusCode === 200 ? payload.networkLink : "silence");
+      if (links.at(-1) !== "silence" && links.at(-1) !== "connecting") {
+        return { links, status: payload };
+      }
+    }
+    return { links, status: null };
+  };
+
+  const { ask, save } = await openScenario("happy-path");
+  const { payload: ownNetwork } = await ask("/api/status");
+  assert.equal(ownNetwork.networkMode, "ap");
+  assert.equal(ownNetwork.networkLink, "access-point");
+  assert.equal(ownNetwork.ownNetwork, "MYLAMP");
+  assert.equal(ownNetwork.homeNetwork, "");
+  assert.equal(ownNetwork.wifiRssiDbm, null);
+  assert.deepEqual((await ask("/api/settings/network")).payload, {
+    mode: "ap",
+    accessPointName: "MYLAMP",
+    clientSsid: "",
+    clientPasswordSaved: false,
+  });
+
+  for (const [form, error] of [
+    ["mode=mesh", "invalid-mode"],
+    ["mode=client&clientSsid=", "network-name-required"],
+    [`mode=client&clientSsid=${encodeURIComponent("ш".repeat(17))}`, "network-name-too-long"],
+    [`mode=ap&accessPointName=${"a".repeat(33)}`, "network-name-too-long"],
+    ["mode=client&clientSsid=HomeWiFi&clientPassword=1234567", "password-too-short"],
+    [`mode=client&clientSsid=HomeWiFi&clientPassword=${"1".repeat(65)}`, "password-too-long"],
+  ]) {
+    assert.deepEqual(await save(form), { statusCode: 400, payload: { error } });
+  }
+
+  const saved = await save("mode=client&accessPointName=&clientSsid=HomeWiFi&clientPassword=secret123");
+  assert.deepEqual(saved.payload, {
+    mode: "client",
+    accessPointName: "MYLAMP",
+    clientSsid: "HomeWiFi",
+    clientPasswordSaved: true,
+  });
+  const arrival = await followLamp(ask);
+  assert.deepEqual(arrival.links, ["silence", "connecting", "connecting", "online"]);
+  assert.equal(arrival.status.networkMode, "client");
+  assert.equal(arrival.status.homeNetwork, "HomeWiFi");
+  assert.equal(arrival.status.ownNetwork, "MYLAMP", "the page came through it");
+  assert.equal(arrival.status.networkStatus, arrival.status.networkAddress);
+  assert.equal(typeof arrival.status.wifiRssiDbm, "number");
+
+  // A password left empty stays with its network and does not go to another one.
+  assert.equal((await save("mode=client&clientSsid=HomeWiFi")).payload.clientPasswordSaved, true);
+  await followLamp(ask);
+  assert.equal((await save("mode=client&clientSsid=Neighbours")).payload.clientPasswordSaved, false);
+  await followLamp(ask);
+
+  await save("mode=client&clientSsid=HomeWiFi&clientPassword=wrong-password");
+  const refusal = await followLamp(ask);
+  assert.equal(refusal.status.networkLink, "fallback");
+  assert.equal(refusal.status.networkProblem, "password-rejected");
+  assert.equal(refusal.status.networkStatus, "AP: MYLAMP");
+
+  const strangers = await openScenario("offline-ish");
+  const { payload: outOfReach } = await strangers.ask("/api/status");
+  assert.equal(outOfReach.networkLink, "fallback");
+  assert.equal(outOfReach.networkProblem, "network-not-found");
+
+  // The home network stays remembered, but the page there has lost the lamp.
+  const homely = await openScenario("autoplay");
+  const { payload: atHome } = await homely.ask("/api/status");
+  assert.equal(atHome.networkLink, "online");
+  assert.equal(atHome.ownNetwork, "");
+  assert.equal((await homely.save("mode=ap")).payload.clientSsid, atHome.homeNetwork);
+  assert.equal((await followLamp(homely.ask)).status, null);
+  await openScenario("autoplay");
+  assert.equal((await homely.ask("/api/status")).statusCode, 200);
+}
+
 async function main() {
   const { server, baseUrl } = await startMockServer();
 
@@ -221,49 +315,7 @@ async function main() {
     assert.equal(afterRefusal.payload.updateError, "checksum-mismatch");
     assert.notEqual(afterRefusal.payload.availableVersion, "");
 
-    const networkSettingsResponse = await requestJson(baseUrl, "/api/settings/network", "GET", null, {
-      "X-Dev-Scenario": "happy-path",
-    });
-    assert.equal(networkSettingsResponse.statusCode, 200);
-    assert.equal(typeof networkSettingsResponse.payload.mode, "string");
-    assert.equal(typeof networkSettingsResponse.payload.accessPointName, "string");
-    assert.equal(typeof networkSettingsResponse.payload.clientSsid, "string");
-
-    const networkSaveResponse = await requestJson(
-      baseUrl,
-      "/api/settings/network",
-      "POST",
-      "mode=client&accessPointName=MYLAMP-C3&clientSsid=OfficeWiFi&clientPassword=secret123",
-      {
-        "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-        "X-Dev-Scenario": "happy-path",
-      },
-    );
-    assert.equal(networkSaveResponse.statusCode, 200);
-    assert.equal(networkSaveResponse.payload.mode, "client");
-    assert.equal(networkSaveResponse.payload.accessPointName, "MYLAMP-C3");
-    assert.equal(networkSaveResponse.payload.clientSsid, "OfficeWiFi");
-
-    const networkPostSaveReadback = await requestJson(baseUrl, "/api/settings/network", "GET", null, {
-      "X-Dev-Scenario": "happy-path",
-    });
-    assert.equal(networkPostSaveReadback.statusCode, 200);
-    assert.equal(networkPostSaveReadback.payload.mode, "client");
-    assert.equal(networkPostSaveReadback.payload.clientSsid, "OfficeWiFi");
-
-    const networkApFallbackResponse = await requestJson(
-      baseUrl,
-      "/api/settings/network",
-      "POST",
-      "mode=ap&accessPointName=&clientSsid=&clientPassword=",
-      {
-        "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-        "X-Dev-Scenario": "happy-path",
-      },
-    );
-    assert.equal(networkApFallbackResponse.statusCode, 200);
-    assert.equal(networkApFallbackResponse.payload.mode, "ap");
-    assert.equal(networkApFallbackResponse.payload.accessPointName, "MYLAMP");
+    await testNetworkMoves(baseUrl);
 
     const timeSettingsResponse = await requestJson(baseUrl, "/api/settings/time", "GET", null, {
       "X-Dev-Scenario": "happy-path",

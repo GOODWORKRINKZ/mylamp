@@ -15,6 +15,11 @@ export function setElementDisabled(id: string, disabled: boolean): void {
   }
 }
 
+export function getInputValue(id: string): string {
+  const node = document.getElementById(id) as HTMLInputElement | HTMLSelectElement | null;
+  return node?.value ?? "";
+}
+
 export function setInputValue(id: string, value: string): void {
   const node = document.getElementById(id) as HTMLInputElement | HTMLSelectElement | null;
   if (node) {

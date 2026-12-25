@@ -4,6 +4,7 @@
 
 import type { StatusPayload, UpdateCurrentPayload } from "../dev/mockTypes";
 import { setElementDisabled, setInputValue, setText, toggleElementHidden } from "./dom";
+import { askLamp, codeInAnswer, codeOf, LampError, pause } from "./lampApi";
 import { describeHealth, describeReturn, describeUpdate, explainUpdateError } from "./updateMessages";
 
 const answerPatienceMs = 4000;
@@ -58,42 +59,6 @@ export function renderFirmwareModal(): string {
     </div>`;
 }
 
-class LampError extends Error {
-  constructor(readonly code: string) {
-    super(code);
-  }
-}
-
-function codeOf(error: unknown): string {
-  return error instanceof LampError ? error.code : String(error);
-}
-
-function codeInAnswer(status: number, body: string): string {
-  try {
-    const { error } = JSON.parse(body) as { error?: string };
-    return error || `lamp-http-${status}`;
-  } catch {
-    return `lamp-http-${status}`;
-  }
-}
-
-async function askLamp(path: string, patienceMs: number, init: RequestInit): Promise<string> {
-  const patience = new AbortController();
-  const timer = window.setTimeout(() => patience.abort(), patienceMs);
-  try {
-    const response = await fetch(path, { ...init, cache: "no-store", signal: patience.signal });
-    const body = await response.text();
-    if (!response.ok) {
-      throw new LampError(codeInAnswer(response.status, body));
-    }
-    return body;
-  } catch (error) {
-    throw error instanceof LampError ? error : new LampError("lamp-silent");
-  } finally {
-    window.clearTimeout(timer);
-  }
-}
-
 // fetch() does not tell how much of a file has gone, XMLHttpRequest does.
 function sendFirmwareFile(
   file: File,
@@ -123,12 +88,6 @@ function sendFirmwareFile(
     const form = new FormData();
     form.append("firmware", file);
     request.send(form);
-  });
-}
-
-function pause(milliseconds: number): Promise<void> {
-  return new Promise((resolve) => {
-    window.setTimeout(resolve, milliseconds);
   });
 }
 

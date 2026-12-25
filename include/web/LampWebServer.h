@@ -42,6 +42,9 @@ class LampWebServer {
   void loop();
   void setStatusSnapshot(StatusSnapshot snapshot);
   void setSettingsCallbacks(SettingsGetter getter, SettingsSaver saver);
+  // Called on every "save" of the network form, even with nothing changed: the user asks
+  // the lamp to try once more.
+  void setNetworkSavedCallback(std::function<void()> onNetworkSaved);
   void setPresetServices(live::PresetRepository* repository,
                          live::runtime::LiveProgramService* runtimeService);
   void setPlaylistServices(live::PlaylistRepository* playlistRepository,
@@ -92,6 +95,7 @@ class LampWebServer {
   StatusSnapshot snapshot_;
   SettingsGetter getSettings_;
   SettingsSaver saveSettings_;
+  std::function<void()> onNetworkSaved_;
   UpdateChecker checkUpdates_;
   UpdateInstaller installUpdate_;
   update::IFirmwareUpload* firmwareUpload_ = nullptr;

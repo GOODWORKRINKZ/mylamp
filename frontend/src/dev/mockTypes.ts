@@ -12,6 +12,11 @@ export type StatusPayload = {
   board: string;
   networkMode: string;
   networkStatus: string;
+  networkLink: string;
+  networkAddress: string;
+  networkProblem: string;
+  homeNetwork: string;
+  ownNetwork: string;
   clockStatus: string;
   syncStatus: string;
   currentTime: string;
@@ -70,6 +75,7 @@ export type NetworkSettingsPayload = {
   mode: "ap" | "client";
   accessPointName: string;
   clientSsid: string;
+  clientPasswordSaved: boolean;
 };
 
 export type TimeSettingsPayload = {

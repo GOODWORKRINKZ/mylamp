@@ -2,8 +2,7 @@
 
 namespace lamp::time {
 
-PlannedTimeState TimePlanner::plan(const ClockSettings& settings,
-                                   const network::PlannedNetworkState& networkState,
+PlannedTimeState TimePlanner::plan(const ClockSettings& settings, bool online,
                                    bool hasCachedTime) const {
   PlannedTimeState state;
 
@@ -12,7 +11,7 @@ PlannedTimeState TimePlanner::plan(const ClockSettings& settings,
     return state;
   }
 
-  if (networkState.timeSyncAllowed) {
+  if (online) {
     state.ntpSyncEnabled = true;
     state.clockOverlayVisible = true;
     state.statusLine = "Clock: NTP";

@@ -2,8 +2,6 @@
 
 #include <string>
 
-#include "network/NetworkPlanner.h"
-
 namespace lamp::time {
 
 struct ClockSettings {
@@ -21,9 +19,8 @@ struct PlannedTimeState {
 
 class TimePlanner {
  public:
-  PlannedTimeState plan(const ClockSettings& settings,
-                        const network::PlannedNetworkState& networkState,
-                        bool hasCachedTime) const;
+  // `online`: the lamp is in a network that may lead to the internet.
+  PlannedTimeState plan(const ClockSettings& settings, bool online, bool hasCachedTime) const;
 };
 
 }  // namespace lamp::time

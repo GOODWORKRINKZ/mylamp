@@ -4,6 +4,8 @@
 
 #include <string>
 
+#include "network/NetworkReport.h"
+
 namespace lamp::web {
 
 struct StatusSnapshot {
@@ -15,8 +17,7 @@ struct StatusSnapshot {
   std::string updateState;
   std::string availableVersion;
   std::string updateError;
-  std::string networkMode;
-  std::string networkStatus;
+  network::NetworkReport network;
   std::string clockStatus;
   std::string syncStatus;
   std::string currentTime;

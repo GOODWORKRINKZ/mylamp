@@ -5,7 +5,7 @@
 #include <string>
 
 #include "AppConfig.h"
-#include "network/NetworkPlanner.h"
+#include "network/NetworkSettings.h"
 #include "time/TimePlanner.h"
 
 namespace lamp::settings {
