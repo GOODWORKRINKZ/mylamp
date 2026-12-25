@@ -2,6 +2,8 @@
 
 #include <string>
 
+#include <ArduinoJson.h>
+
 #include "web/StatusJsonBuilder.h"
 
 namespace {
@@ -103,6 +105,38 @@ void test_status_json_escapes_quotes_and_backslashes() {
   TEST_ASSERT_NOT_EQUAL(-1, static_cast<int>(json.find("Ошибка в строке 4: hum()\\\\hint")));
 }
 
+void test_status_json_is_one_valid_object_with_health_fields() {
+  lamp::web::StatusSnapshot snapshot;
+  snapshot.version = "0.1.0-dev";
+  snapshot.uptimeSeconds = 4000000000UL;
+  snapshot.resetReason = "power-on";
+  snapshot.freeHeapBytes = 158432;
+  snapshot.minFreeHeapBytes = 91000;
+  snapshot.largestFreeBlockBytes = 77812;
+  snapshot.wifiRssiAvailable = true;
+  snapshot.wifiRssiDbm = -61;
+
+  DynamicJsonDocument document(4096);
+  TEST_ASSERT_TRUE(deserializeJson(document, lamp::web::buildStatusJson(snapshot)) ==
+                   DeserializationError::Ok);
+  TEST_ASSERT_EQUAL_STRING("0.1.0-dev", document["version"].as<const char*>());
+  TEST_ASSERT_EQUAL_UINT32(4000000000UL, document["uptimeSeconds"].as<uint32_t>());
+  TEST_ASSERT_EQUAL_STRING("power-on", document["resetReason"].as<const char*>());
+  TEST_ASSERT_EQUAL_UINT32(158432, document["freeHeapBytes"].as<uint32_t>());
+  TEST_ASSERT_EQUAL_UINT32(91000, document["minFreeHeapBytes"].as<uint32_t>());
+  TEST_ASSERT_EQUAL_UINT32(77812, document["largestFreeBlockBytes"].as<uint32_t>());
+  TEST_ASSERT_EQUAL_INT(-61, document["wifiRssiDbm"].as<int>());
+}
+
+void test_status_json_has_no_signal_level_without_a_station_link() {
+  DynamicJsonDocument document(4096);
+  TEST_ASSERT_TRUE(deserializeJson(document,
+                                   lamp::web::buildStatusJson(lamp::web::StatusSnapshot())) ==
+                   DeserializationError::Ok);
+  TEST_ASSERT_TRUE(document.containsKey("wifiRssiDbm"));
+  TEST_ASSERT_TRUE(document["wifiRssiDbm"].isNull());
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -111,5 +145,7 @@ int main(int argc, char** argv) {
   UNITY_BEGIN();
   RUN_TEST(test_status_json_contains_build_and_runtime_fields);
   RUN_TEST(test_status_json_escapes_quotes_and_backslashes);
+  RUN_TEST(test_status_json_is_one_valid_object_with_health_fields);
+  RUN_TEST(test_status_json_has_no_signal_level_without_a_station_link);
   return UNITY_END();
 }

@@ -2,7 +2,9 @@ import "./styles/app.css";
 import { editorHelpSections } from "./editor/help";
 import { highlightLux } from "./editor/luxHighlight";
 import { starterSnippets, type StarterSnippet } from "./editor/snippets";
+import { setElementDisabled, setInputValue, setText, toggleElementHidden } from "./ui/dom";
 import { installEditorKeys } from "./ui/editorKeys";
+import { FirmwarePanel, renderFirmwareModal } from "./ui/firmwarePanel";
 import { LampPreview, PREVIEW_FRAME_BYTES, type PreviewMode } from "./ui/preview";
 import { defaultScenarioId, isScenarioId, scenarioDefinitions } from "./dev/mockScenarios";
 import { renderShellMarkup } from "./ui/shellTemplate";
@@ -17,9 +19,6 @@ import type {
   ScenarioId,
   StatusPayload,
   TimeSettingsPayload,
-  UpdateCheckPayload,
-  UpdateCurrentPayload,
-  UpdateInstallPayload,
 } from "./dev/mockTypes";
 
 const app = document.querySelector<HTMLDivElement>("#app");
@@ -49,15 +48,10 @@ function getSelectedScenario(): ScenarioId {
 }
 
 let selectedScenario: ScenarioId = getSelectedScenario();
-let currentUpdateSnapshot: UpdateCurrentPayload | null = null;
 let currentNetworkSettings: NetworkSettingsPayload | null = null;
 let currentTimeSettings: TimeSettingsPayload | null = null;
 let currentStatus: StatusPayload | null = null;
-let updateBusyAction: "" | "check" | "install" | "settings" = "";
-let updateRebootPending = false;
-let updateRebootAttempt = 0;
 let networkModalOpen = false;
-let firmwareModalOpen = false;
 let timeModalOpen = false;
 let networkModalLoading = false;
 let networkModalSaving = false;
@@ -628,42 +622,6 @@ function renderNetworkModal(): string {
     </div>`;
 }
 
-function renderFirmwareModal(): string {
-  return `
-    <div class="modal" id="firmware-modal" hidden>
-      <div class="modal__backdrop" data-firmware-close="overlay"></div>
-      <section class="modal__dialog" role="dialog" aria-modal="true" aria-labelledby="firmware-modal-title">
-        <div class="modal__header">
-          <div>
-            <p class="eyebrow">Firmware</p>
-            <h2 id="firmware-modal-title">Прошивка и OTA</h2>
-          </div>
-          <button class="modal__close" id="firmware-close-button" type="button" aria-label="Закрыть">Закрыть</button>
-        </div>
-        <div class="modal__body">
-          <p id="update-summary">Сейчас здесь появится статус OTA, канал обновлений и доступная версия.</p>
-          <div class="status-note" id="update-status-note">Пробуем получить OTA-сводку с лампы.</div>
-          <div class="key-value"><span>Текущая версия</span><strong id="update-version">-</strong></div>
-          <div class="key-value"><span>Канал</span><strong id="update-channel">-</strong></div>
-          <div class="key-value"><span>Состояние</span><strong id="update-runtime-state">-</strong></div>
-          <div class="key-value"><span>Доступная версия</span><strong id="update-available-version">-</strong></div>
-          <div class="key-value"><span>Последняя ошибка</span><strong id="update-error">-</strong></div>
-          <label class="field-stack" for="update-channel-select">
-            <span>Канал обновлений</span>
-            <select id="update-channel-select">
-              <option value="stable">stable</option>
-              <option value="dev">dev</option>
-            </select>
-          </label>
-          <div class="panel__actions panel__actions--wide">
-            <button id="update-check-button" type="button">Проверить обновление</button>
-            <button id="update-install-button" type="button">Установить</button>
-          </div>
-        </div>
-      </section>
-    </div>`;
-}
-
 function renderTimeModal(): string {
   return `
     <div class="modal" id="time-modal" hidden>
@@ -1227,122 +1185,10 @@ function bindActionButtons(): void {
   });
 }
 
-function describeUpdateState(state: UpdateCurrentPayload["updateState"]): string {
-  switch (state) {
-    case "checking":
-      return "Проверяем релизы";
-    case "up-to-date":
-      return "Свежая версия уже стоит";
-    case "available":
-      return "Есть новая прошивка";
-    case "installing":
-      return "Ставим обновление";
-    case "completed":
-      return "Обновление завершено";
-    case "error":
-      return "Ошибка обновления";
-    case "idle":
-    default:
-      return "Ждём ручную проверку";
-  }
-}
-
-function wait(milliseconds: number): Promise<void> {
-  return new Promise((resolve) => {
-    window.setTimeout(resolve, milliseconds);
-  });
-}
-
-async function fetchUpdateStateSnapshot(): Promise<UpdateCurrentPayload> {
-  const response = await fetch("/api/update/current", { headers: buildApiHeaders() });
-  if (!response.ok) {
-    const payload = (await response.json().catch(() => null)) as { error?: string } | null;
-    throw new Error(payload?.error || `HTTP ${response.status}`);
-  }
-
-  return (await response.json()) as UpdateCurrentPayload;
-}
-
-function renderUpdateRebootProgress(attempt: number, maxAttempts: number, extraMessage = ""): void {
-  const suffix = extraMessage ? ` ${extraMessage}` : "";
-  setText("update-runtime-state", "Ждём reboot");
-  setText("update-summary", `Лампа применяет OTA и перезагружается. Восстанавливаем связь, попытка ${attempt}/${maxAttempts}.${suffix}`);
-  setText("update-status-note", `Перезагрузка... попытка ${attempt}/${maxAttempts}`);
-  setText("update-error", "Короткая потеря связи после OTA здесь ожидаема.");
-}
-
-async function waitForUpdateRecovery(expectedVersion: string): Promise<void> {
-  const maxAttempts = 5;
-  const pauseMs = 2500;
-
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    updateRebootAttempt = attempt;
-    renderUpdateRebootProgress(attempt, maxAttempts);
-    await wait(pauseMs);
-
-    try {
-      const payload = await fetchUpdateStateSnapshot();
-      renderUpdateState(payload);
-
-      if (payload.version === expectedVersion) {
-        updateRebootPending = false;
-        updateRebootAttempt = 0;
-        setText("update-summary", `Устройство вернулось после перезагрузки. Теперь установлена версия ${payload.version}.`);
-        setText("update-status-note", "OTA завершено, связь восстановлена");
-        setText("update-error", "Ошибок нет.");
-        void refreshStatus();
-        return;
-      }
-
-      if (payload.updateState !== "completed") {
-        updateRebootPending = false;
-        updateRebootAttempt = 0;
-        setText(
-          "update-summary",
-          `Связь восстановилась, но устройство ещё сообщает состояние ${describeUpdateState(payload.updateState).toLowerCase()}. Проверь версию ещё раз вручную.`,
-        );
-        setText("update-status-note", "Устройство снова отвечает");
-        void refreshStatus();
-        return;
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "unknown error";
-      renderUpdateRebootProgress(attempt, maxAttempts, `Последний ответ: ${message}.`);
-    }
-  }
-
-  updateRebootPending = false;
-  updateRebootAttempt = 0;
-  setText("update-summary", "Лампа всё ещё не ответила после OTA. Обнови окно позже или проверь устройство вручную.");
-  setText("update-status-note", "Не дождались устройство после reboot");
-  setText("update-error", "Связь не восстановилась за 5 попыток.");
-}
-
 function describeNetworkMode(mode: NetworkSettingsPayload["mode"]): string {
   return mode === "client"
-    ? "В режиме клиента лампа подключается к домашнему Wi-Fi и может получать OTA через интернет."
+    ? "В режиме клиента лампа подключается к домашнему Wi-Fi и сама скачивает обновления из интернета."
     : "В режиме точки доступа лампа поднимает свою сеть и ждёт подключения напрямую.";
-}
-
-function setElementDisabled(id: string, disabled: boolean): void {
-  const node = document.getElementById(id) as HTMLButtonElement | HTMLSelectElement | HTMLInputElement | null;
-  if (node) {
-    node.disabled = disabled;
-  }
-}
-
-function setInputValue(id: string, value: string): void {
-  const node = document.getElementById(id) as HTMLInputElement | HTMLSelectElement | null;
-  if (node) {
-    node.value = value;
-  }
-}
-
-function toggleElementHidden(id: string, hidden: boolean): void {
-  const node = document.getElementById(id);
-  if (node) {
-    node.hidden = hidden;
-  }
 }
 
 function getNetworkModeValue(): NetworkSettingsPayload["mode"] {
@@ -1491,199 +1337,6 @@ async function saveNetworkSettings(): Promise<void> {
   }
 }
 
-function syncUpdateControls(): void {
-  const busy = updateBusyAction !== "";
-  setElementDisabled("update-channel-select", busy || updateBusyAction === "install");
-  setElementDisabled("update-check-button", busy);
-  setElementDisabled(
-    "update-install-button",
-    busy || !currentUpdateSnapshot || currentUpdateSnapshot.updateState !== "available" || !currentUpdateSnapshot.availableVersion,
-  );
-}
-
-function renderUpdateState(snapshot: UpdateCurrentPayload): void {
-  currentUpdateSnapshot = snapshot;
-  if (snapshot.updateState !== "completed") {
-    updateRebootPending = false;
-  }
-
-  const summary = snapshot.updateError
-    ? `OTA сообщает об ошибке: ${snapshot.updateError}`
-    : snapshot.updateState === "completed"
-      ? "Прошивка записана. Устройство уходит в перезапуск, браузер может временно потерять связь."
-      : snapshot.updateState === "available" && snapshot.availableVersion
-        ? `Найдена версия ${snapshot.availableVersion}. Можно установить прямо из браузера.`
-        : snapshot.updateState === "up-to-date"
-          ? "На выбранном канале уже стоит актуальная версия."
-          : "Пока всё спокойно. Канал можно переключить и проверить релизы вручную.";
-
-  const errorText = snapshot.updateError
-    ? snapshot.updateError
-    : snapshot.updateState === "completed"
-      ? "Это ожидаемое состояние после успешной OTA установки."
-      : snapshot.updateState === "available"
-        ? "Можно ставить вручную."
-        : "Ошибок нет.";
-
-  setText("update-version", snapshot.version || "-");
-  setText("update-channel", snapshot.updateChannel || snapshot.channel || "-");
-  setText("update-runtime-state", describeUpdateState(snapshot.updateState));
-  setText("update-available-version", snapshot.availableVersion || "Обновлений нет");
-  setText("update-error", errorText);
-  setText("update-summary", summary);
-  setText("update-status-note", describeUpdateState(snapshot.updateState));
-  setInputValue("update-channel-select", snapshot.updateChannel || snapshot.channel || "stable");
-  syncUpdateControls();
-}
-
-async function refreshUpdateState(): Promise<void> {
-  try {
-    const payload = await fetchUpdateStateSnapshot();
-    renderUpdateState(payload);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "unknown error";
-    if (updateRebootPending) {
-      const attempt = updateRebootAttempt > 0 ? updateRebootAttempt : 1;
-      renderUpdateRebootProgress(attempt, 5, `Последний ответ: ${message}.`);
-      setText("update-error", "Связь временно недоступна из-за перезапуска.");
-      return;
-    }
-
-    setText("update-summary", "Не получилось обновить OTA-сводку.");
-    setText("update-status-note", message);
-    setText("update-error", message);
-  }
-}
-
-async function saveUpdateChannel(): Promise<void> {
-  const select = document.getElementById("update-channel-select") as HTMLSelectElement | null;
-  const channel = select?.value === "stable" ? "stable" : "dev";
-
-  updateBusyAction = "settings";
-  syncUpdateControls();
-  setText("update-status-note", "Сохраняем канал обновлений...");
-
-  try {
-    const response = await fetch("/api/update/settings", {
-      method: "POST",
-      headers: buildFormHeaders(),
-      body: buildFormBody({ channel }),
-    });
-    const payload = (await response.json()) as { channel?: string; error?: string };
-    if (!response.ok) {
-      throw new Error(payload.error || `HTTP ${response.status}`);
-    }
-
-    setText("update-summary", `Канал обновлений переключен на ${payload.channel || channel}.`);
-    await refreshUpdateState();
-    void refreshStatus();
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Неизвестная ошибка";
-    setText("update-summary", `Не удалось сменить канал: ${message}`);
-    setText("update-status-note", "Смена канала не удалась");
-    await refreshUpdateState();
-  } finally {
-    updateBusyAction = "";
-    syncUpdateControls();
-  }
-}
-
-async function checkForUpdates(): Promise<void> {
-  const select = document.getElementById("update-channel-select") as HTMLSelectElement | null;
-  const channel = select?.value === "stable" ? "stable" : "dev";
-
-  updateBusyAction = "check";
-  syncUpdateControls();
-  setText("update-status-note", "Проверяем GitHub Releases...");
-
-  try {
-    const response = await fetch("/api/update/check", {
-      method: "POST",
-      headers: buildFormHeaders(),
-      body: buildFormBody({ channel }),
-    });
-    const payload = (await response.json()) as UpdateCheckPayload & { error?: string };
-    if (!response.ok) {
-      throw new Error(payload.error || `HTTP ${response.status}`);
-    }
-
-    setText(
-      "update-summary",
-      payload.hasUpdate
-        ? `Найдена новая версия ${payload.version}. Можно нажимать «Установить».`
-        : payload.error || "Подходящих обновлений сейчас нет.",
-    );
-    await refreshUpdateState();
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Неизвестная ошибка";
-    setText("update-summary", `Проверка не удалась: ${message}`);
-    setText("update-status-note", "Ошибка проверки OTA");
-    await refreshUpdateState();
-  } finally {
-    updateBusyAction = "";
-    syncUpdateControls();
-  }
-}
-
-async function installUpdate(): Promise<void> {
-  if (!currentUpdateSnapshot?.availableVersion) {
-    return;
-  }
-
-  const expectedVersion = currentUpdateSnapshot.availableVersion;
-
-  updateBusyAction = "install";
-  syncUpdateControls();
-  setText("update-status-note", "Скачиваем и ставим прошивку...");
-
-  try {
-    const response = await fetch("/api/update/install", {
-      method: "POST",
-      headers: buildApiHeaders(),
-    });
-    const payload = (await response.json()) as UpdateInstallPayload;
-    if (!response.ok || !payload.success) {
-      throw new Error(payload.error || `HTTP ${response.status}`);
-    }
-
-    setText("update-summary", `Прошивка ${currentUpdateSnapshot.availableVersion} установлена. Устройство перезагружается.`);
-    setText("update-status-note", "Ждём перезапуск устройства");
-    updateRebootPending = true;
-    updateRebootAttempt = 0;
-    await waitForUpdateRecovery(expectedVersion);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Неизвестная ошибка";
-    updateRebootPending = false;
-    updateRebootAttempt = 0;
-    setText("update-summary", `Установка не удалась: ${message}`);
-    setText("update-status-note", "OTA установка завершилась с ошибкой");
-    await refreshUpdateState();
-  } finally {
-    updateBusyAction = "";
-    syncUpdateControls();
-  }
-}
-
-function bindUpdateControls(): void {
-  const select = document.getElementById("update-channel-select") as HTMLSelectElement | null;
-  const checkButton = document.getElementById("update-check-button") as HTMLButtonElement | null;
-  const installButton = document.getElementById("update-install-button") as HTMLButtonElement | null;
-
-  select?.addEventListener("change", () => {
-    void saveUpdateChannel();
-  });
-
-  checkButton?.addEventListener("click", () => {
-    void checkForUpdates();
-  });
-
-  installButton?.addEventListener("click", () => {
-    void installUpdate();
-  });
-
-  syncUpdateControls();
-}
-
 app.innerHTML = renderShellMarkup({
   isDevServer,
   selectedScenario,
@@ -1700,12 +1353,12 @@ app.innerHTML = renderShellMarkup({
   timeModalMarkup: renderTimeModal(),
 });
 
-function setText(id: string, value: string): void {
-  const node = document.getElementById(id);
-  if (node) {
-    node.textContent = value;
-  }
-}
+const firmwarePanel = new FirmwarePanel({
+  headers: buildApiHeaders,
+  onLampChanged: () => {
+    void refreshStatus();
+  },
+});
 
 function setEditorValue(value: string): void {
   const editor = document.getElementById("editor-code") as HTMLTextAreaElement | null;
@@ -1889,7 +1542,7 @@ function bindDevScenarioControls(): void {
     void loadPresetList();
     void loadPlaylistList();
     void refreshStatus();
-    void refreshUpdateState();
+    void firmwarePanel.refresh();
   });
 
   resetButton?.addEventListener("click", async () => {
@@ -1900,7 +1553,7 @@ function bindDevScenarioControls(): void {
     void loadPresetList();
     void loadPlaylistList();
     void refreshStatus();
-    void refreshUpdateState();
+    void firmwarePanel.refresh();
   });
 }
 
@@ -2114,41 +1767,6 @@ async function saveTimeSettings(): Promise<void> {
   }
 }
 
-function openFirmwareModal(): void {
-  firmwareModalOpen = true;
-  toggleElementHidden("firmware-modal", false);
-}
-
-function closeFirmwareModal(): void {
-  firmwareModalOpen = false;
-  toggleElementHidden("firmware-modal", true);
-}
-
-function bindFirmwareModalControls(): void {
-  const openButton = document.getElementById("firmware-settings-button") as HTMLButtonElement | null;
-  const closeButton = document.getElementById("firmware-close-button") as HTMLButtonElement | null;
-  const modal = document.getElementById("firmware-modal") as HTMLDivElement | null;
-  const backdrop = modal?.querySelector<HTMLElement>("[data-firmware-close='overlay']") ?? null;
-
-  openButton?.addEventListener("click", () => {
-    openFirmwareModal();
-  });
-
-  closeButton?.addEventListener("click", () => {
-    closeFirmwareModal();
-  });
-
-  backdrop?.addEventListener("click", () => {
-    closeFirmwareModal();
-  });
-
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && firmwareModalOpen) {
-      closeFirmwareModal();
-    }
-  });
-}
-
 function bindTimeSettingsControls(): void {
   const openButton = document.getElementById("statusbar-clock-action") as HTMLButtonElement | null;
   const headerOpenButton = document.getElementById("time-settings-button") as HTMLButtonElement | null;
@@ -2213,6 +1831,7 @@ function syncStatusLabel(status: string): string {
 function renderStatus(status: StatusPayload): void {
   currentStatus = status;
   renderPerf(status);
+  firmwarePanel.showHealth(status);
   setText("statusbar-build", `${status.version} · ${status.channel}`);
   setText("statusbar-preset", status.activePresetName || status.activePresetId || "Пусто");
   setText("statusbar-autoplay", status.autoplayEnabled ? "Вкл" : "Выкл");
@@ -2365,7 +1984,7 @@ async function pollFrame(): Promise<void> {
   if (!lampPreview) {
     return;
   }
-  if (document.hidden || frameRequestInFlight) {
+  if (document.hidden || frameRequestInFlight || firmwarePanel.isBusy()) {
     scheduleFramePoll(500);
     return;
   }
@@ -2500,7 +2119,6 @@ function bindBrightnessSlider(): void {
 }
 
 void refreshStatus();
-void refreshUpdateState();
 void loadPresetList();
 void loadPlaylistList();
 if (!restoreDraft()) {
@@ -2511,9 +2129,7 @@ bindActionButtons();
 decodeShareLink();
 bindPresetListActions();
 bindPlaylistActions();
-bindUpdateControls();
 bindNetworkSettingsControls();
-bindFirmwareModalControls();
 bindTimeSettingsControls();
 bindDevScenarioControls();
 bindEditorFocusHints();
@@ -2524,6 +2140,10 @@ bindBrightnessSlider();
 initPreview();
 void loadDisplaySettings();
 window.setInterval(() => {
+  // A lamp that is taking a new firmware answers nobody else.
+  if (firmwarePanel.isBusy()) {
+    return;
+  }
   void refreshStatus();
-  void refreshUpdateState();
+  void firmwarePanel.refresh();
 }, 5000);

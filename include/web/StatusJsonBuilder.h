@@ -35,6 +35,13 @@ struct StatusSnapshot {
   uint32_t frameTimeMinUs = 0;
   uint32_t frameTimeMaxUs = 0;
   uint32_t frameTimeAvgUs = 0;
+  uint32_t uptimeSeconds = 0;
+  std::string resetReason;  // power-on | software | panic | watchdog | brownout | ...
+  uint32_t freeHeapBytes = 0;
+  uint32_t minFreeHeapBytes = 0;       // lowest since boot
+  uint32_t largestFreeBlockBytes = 0;  // TLS needs ~17 KB in one piece
+  bool wifiRssiAvailable = false;
+  int wifiRssiDbm = 0;
 };
 
 std::string buildStatusJson(const StatusSnapshot& snapshot);

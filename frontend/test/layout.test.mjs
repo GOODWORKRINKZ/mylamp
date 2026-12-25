@@ -18,8 +18,8 @@ async function main() {
   assert.match(html, /aria-label="Настройка сети"/);
   assert.match(html, /title="Настройка сети"/);
   assert.match(html, /id="firmware-settings-button"/);
-  assert.match(html, /aria-label="Прошивка и OTA"/);
-  assert.match(html, /title="Прошивка и OTA"/);
+  assert.match(html, /aria-label="Прошивка"/);
+  assert.match(html, /title="Прошивка"/);
   assert.match(html, /id="time-settings-button"/);
   assert.match(html, /aria-label="Часовой пояс"/);
   assert.match(html, /title="Часовой пояс"/);

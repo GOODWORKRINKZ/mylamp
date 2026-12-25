@@ -162,6 +162,149 @@ void test_parser_does_not_copy_release_notes() {
   TEST_ASSERT_EQUAL_STRING("", info.notes.c_str());
 }
 
+// One dev release the way GitHub describes it: six files (application, full image, OTA bundle,
+// a checksum for each) between fields the lamp has no use for.
+std::string makeDevRelease(const std::string& tag, const std::string& publishedAt,
+                           const std::string& hardwareType) {
+  std::string json = "{\"url\":\"https://api.github.com/repos/GOODWORKRINKZ/mylamp/releases/1\",";
+  json += "\"author\":{\"login\":\"github-actions[bot]\",\"id\":41898282,\"site_admin\":false},";
+  json += "\"tag_name\":\"" + tag + "\",\"target_commitish\":\"main\",";
+  json += "\"name\":\"Dev build " + tag + "\",\"draft\":false,\"prerelease\":true,";
+  json += "\"created_at\":\"" + publishedAt + "\",\"published_at\":\"" + publishedAt + "\",";
+  json += "\"assets\":[";
+  const char* suffixes[] = {"-full.bin", "-full.bin.sha256", "-update.bin", "-update.bin.sha256",
+                            ".bin", ".bin.sha256"};
+  for (size_t index = 0; index < 6U; ++index) {
+    const std::string name = "mylamp-" + hardwareType + "-" + tag + suffixes[index];
+    if (index > 0U) {
+      json += ",";
+    }
+    json += "{\"url\":\"https://api.github.com/repos/GOODWORKRINKZ/mylamp/releases/assets/1\",";
+    json += "\"name\":\"" + name + "\",\"label\":\"\",\"size\":1503072,\"download_count\":0,";
+    json += "\"uploader\":{\"login\":\"github-actions[bot]\",\"id\":41898282},";
+    json += "\"browser_download_url\":\"https://github.com/GOODWORKRINKZ/mylamp/releases/download/";
+    json += tag + "/" + name + "\"}";
+  }
+  json += "],\"body\":\"" + std::string(1500, 'n') + "\"}";
+  return json;
+}
+
+lamp::update::FirmwareReleaseInfo parseDev(const std::string& payload,
+                                           const std::string& currentVersion) {
+  return lamp::update::GitHubReleaseParser().parse(payload.c_str(), currentVersion, "dev",
+                                                   kHardwareType);
+}
+
+void test_dev_list_of_five_full_releases_fits_and_the_newest_wins() {
+  std::string payload = "[";
+  payload += makeDevRelease("dev-main-1111111-20260320-100000", "2026-03-20T10:01:00Z", kHardwareType);
+  payload += "," + makeDevRelease("dev-main-2222222-20260321-100000", "2026-03-21T10:01:00Z", kHardwareType);
+  payload += "," + makeDevRelease("dev-main-5555555-20260324-100000", "2026-03-24T10:01:00Z", kHardwareType);
+  payload += "," + makeDevRelease("dev-main-3333333-20260322-100000", "2026-03-22T10:01:00Z", kHardwareType);
+  payload += "," + makeDevRelease("dev-main-4444444-20260323-100000", "2026-03-23T10:01:00Z", kHardwareType);
+  payload += "]";
+
+  const lamp::update::FirmwareReleaseInfo info =
+      parseDev(payload, "main-0000000-20260319-100000");
+
+  TEST_ASSERT_EQUAL_STRING("", info.error.c_str());
+  TEST_ASSERT_TRUE(info.available);
+  TEST_ASSERT_EQUAL_STRING("dev-main-5555555-20260324-100000", info.version.c_str());
+}
+
+// The full image starts with the bootloader and the update bundle with the OTA selector:
+// written into an application slot, either one bricks the update.
+void test_dev_channel_takes_the_application_file_only() {
+  const std::string payload =
+      "[" + makeDevRelease("dev-main-5555555-20260324-100000", "2026-03-24T10:01:00Z", kHardwareType) + "]";
+
+  const lamp::update::FirmwareReleaseInfo info = parseDev(payload, "v0.2.0");
+
+  TEST_ASSERT_TRUE(info.available);
+  TEST_ASSERT_EQUAL_STRING("mylamp-c3-cylinder32x16-dev-main-5555555-20260324-100000.bin",
+                           info.assetName.c_str());
+  TEST_ASSERT_EQUAL_STRING(
+      "https://github.com/GOODWORKRINKZ/mylamp/releases/download/dev-main-5555555-20260324-100000/"
+      "mylamp-c3-cylinder32x16-dev-main-5555555-20260324-100000.bin",
+      info.assetUrl.c_str());
+  TEST_ASSERT_EQUAL_STRING(
+      "https://github.com/GOODWORKRINKZ/mylamp/releases/download/dev-main-5555555-20260324-100000/"
+      "mylamp-c3-cylinder32x16-dev-main-5555555-20260324-100000.bin.sha256",
+      info.checksumUrl.c_str());
+}
+
+void test_dev_channel_skips_a_newest_release_without_our_file() {
+  const std::string payload =
+      "[" + makeDevRelease("dev-main-6666666-20260325-100000", "2026-03-25T10:01:00Z", "s3-panel64x64") +
+      "," + makeDevRelease("dev-main-5555555-20260324-100000", "2026-03-24T10:01:00Z", kHardwareType) + "]";
+
+  const lamp::update::FirmwareReleaseInfo info =
+      parseDev(payload, "main-0000000-20260319-100000");
+
+  TEST_ASSERT_TRUE(info.available);
+  TEST_ASSERT_EQUAL_STRING("", info.error.c_str());
+  TEST_ASSERT_EQUAL_STRING("dev-main-5555555-20260324-100000", info.version.c_str());
+}
+
+void test_dev_channel_says_when_no_newer_release_has_our_file() {
+  const std::string payload =
+      "[" + makeDevRelease("dev-main-6666666-20260325-100000", "2026-03-25T10:01:00Z", "s3-panel64x64") +
+      "," + makeDevRelease("dev-main-5555555-20260324-100000", "2026-03-24T10:01:00Z", "s3-panel64x64") + "]";
+
+  const lamp::update::FirmwareReleaseInfo info =
+      parseDev(payload, "main-0000000-20260319-100000");
+
+  TEST_ASSERT_FALSE(info.available);
+  TEST_ASSERT_EQUAL_STRING("missing-hardware-asset", info.error.c_str());
+  TEST_ASSERT_EQUAL_STRING("dev-main-6666666-20260325-100000", info.version.c_str());
+}
+
+void test_dev_channel_never_goes_back() {
+  const std::string payload =
+      "[" + makeDevRelease("dev-main-5555555-20260324-100000", "2026-03-24T10:01:00Z", kHardwareType) + "]";
+
+  // A later build of another branch, and the same commit built twice.
+  TEST_ASSERT_FALSE(parseDev(payload, "feature-clock-abcdef0-20260401-120000").available);
+  TEST_ASSERT_FALSE(parseDev(payload, "main-5555555-20260323-235959").available);
+  TEST_ASSERT_FALSE(parseDev(payload, "main-5555555").available);
+  TEST_ASSERT_EQUAL_STRING("", parseDev(payload, "main-5555555").error.c_str());
+}
+
+void test_dev_channel_offers_a_build_to_versions_without_a_build_time() {
+  const std::string payload =
+      "[" + makeDevRelease("dev-main-5555555-20260324-100000", "2026-03-24T10:01:00Z", kHardwareType) + "]";
+
+  TEST_ASSERT_TRUE(parseDev(payload, "v0.2.0").available);
+  TEST_ASSERT_TRUE(parseDev(payload, "main-5e4a19a").available);
+}
+
+void test_stable_channel_offers_a_release_to_a_hand_built_lamp() {
+  const std::string payload = R"json({
+    "tag_name": "v0.2.0", "draft": false, "prerelease": false,
+    "published_at": "2026-12-25T20:00:00Z",
+    "assets": [{"name": "mylamp-c3-cylinder32x16-v0.2.0-release.bin",
+                "browser_download_url": "https://example.com/release.bin"}]
+  })json";
+
+  const lamp::update::FirmwareReleaseInfo info = lamp::update::GitHubReleaseParser().parse(
+      payload.c_str(), "main-5e4a19a", "stable", kHardwareType);
+
+  TEST_ASSERT_TRUE(info.available);
+  TEST_ASSERT_EQUAL_STRING("v0.2.0", info.version.c_str());
+}
+
+void test_a_cut_or_wrong_answer_is_an_error_not_an_absence_of_updates() {
+  const std::string whole =
+      "[" + makeDevRelease("dev-main-5555555-20260324-100000", "2026-03-24T10:01:00Z", kHardwareType) + "]";
+
+  TEST_ASSERT_EQUAL_STRING("release-list-incomplete",
+                           parseDev(whole.substr(0, whole.size() / 2), "v0.2.0").error.c_str());
+  TEST_ASSERT_EQUAL_STRING("invalid-payload", parseDev("", "v0.2.0").error.c_str());
+  TEST_ASSERT_EQUAL_STRING("invalid-payload", parseDev("<html>", "v0.2.0").error.c_str());
+  TEST_ASSERT_EQUAL_STRING("invalid-payload",
+                           parseDev("{\"message\":\"API rate limit exceeded\"}", "v0.2.0").error.c_str());
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -173,5 +316,13 @@ int main(int argc, char** argv) {
   RUN_TEST(test_parser_reports_missing_hardware_asset);
   RUN_TEST(test_parser_ignores_older_release_than_current_version);
   RUN_TEST(test_parser_does_not_copy_release_notes);
+  RUN_TEST(test_dev_list_of_five_full_releases_fits_and_the_newest_wins);
+  RUN_TEST(test_dev_channel_takes_the_application_file_only);
+  RUN_TEST(test_dev_channel_skips_a_newest_release_without_our_file);
+  RUN_TEST(test_dev_channel_says_when_no_newer_release_has_our_file);
+  RUN_TEST(test_dev_channel_never_goes_back);
+  RUN_TEST(test_dev_channel_offers_a_build_to_versions_without_a_build_time);
+  RUN_TEST(test_stable_channel_offers_a_release_to_a_hand_built_lamp);
+  RUN_TEST(test_a_cut_or_wrong_answer_is_an_error_not_an_absence_of_updates);
   return UNITY_END();
 }

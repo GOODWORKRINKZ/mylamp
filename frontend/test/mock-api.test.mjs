@@ -65,6 +65,21 @@ function requestJson(baseUrl, pathname, method = "GET", body = null, headers = {
   });
 }
 
+// A restarting lamp is silent for a while and then counts its time from the start again.
+async function waitForRestart(baseUrl, scenario) {
+  const askStatus = () => requestJson(baseUrl, "/api/status", "GET", null, { "X-Dev-Scenario": scenario });
+  assert.equal((await askStatus()).statusCode, 503);
+
+  let answer = await askStatus();
+  for (let attempt = 0; answer.statusCode === 503 && attempt < 5; attempt += 1) {
+    answer = await askStatus();
+  }
+  assert.equal(answer.statusCode, 200);
+  assert.ok(answer.payload.uptimeSeconds < 60);
+  assert.equal(answer.payload.resetReason, "software");
+  return answer.payload;
+}
+
 async function main() {
   const { server, baseUrl } = await startMockServer();
 
@@ -103,17 +118,11 @@ async function main() {
     assert.equal(switchResponse.statusCode, 200);
     assert.equal(switchResponse.payload.channel, "stable");
 
-    const stableCheckResponse = await requestJson(
-      baseUrl,
-      "/api/update/check",
-      "POST",
-      "channel=stable",
-      {
-        "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-        "X-Dev-Scenario": "happy-path",
-      },
-    );
+    const stableCheckResponse = await requestJson(baseUrl, "/api/update/check", "POST", null, {
+      "X-Dev-Scenario": "happy-path",
+    });
     assert.equal(stableCheckResponse.statusCode, 200);
+    assert.equal(stableCheckResponse.payload.channel, "stable");
     assert.equal(stableCheckResponse.payload.hasUpdate, false);
 
     const devCheckResponse = await requestJson(
@@ -135,8 +144,14 @@ async function main() {
     });
     assert.equal(postCheckCurrentResponse.statusCode, 200);
     assert.equal(postCheckCurrentResponse.payload.updateState, "available");
-    assert.equal(postCheckCurrentResponse.payload.updateChannel, "dev");
     assert.equal(postCheckCurrentResponse.payload.availableVersion, devCheckResponse.payload.version);
+    // Looking into the other channel once does not change the one the lamp remembers.
+    assert.equal(postCheckCurrentResponse.payload.updateChannel, "stable");
+
+    const statusBefore = await requestJson(baseUrl, "/api/status", "GET", null, {
+      "X-Dev-Scenario": "happy-path",
+    });
+    assert.ok(statusBefore.payload.uptimeSeconds > 3600);
 
     const installResponse = await requestJson(baseUrl, "/api/update/install", "POST", null, {
       "X-Dev-Scenario": "happy-path",
@@ -145,11 +160,16 @@ async function main() {
     assert.equal(installResponse.payload.success, true);
     assert.equal(installResponse.payload.rebooting, true);
 
+    const installedStatus = await waitForRestart(baseUrl, "happy-path");
+    assert.equal(`dev-${installedStatus.version}`, devCheckResponse.payload.version);
+
     const postInstallCurrentResponse = await requestJson(baseUrl, "/api/update/current", "GET", null, {
       "X-Dev-Scenario": "happy-path",
     });
     assert.equal(postInstallCurrentResponse.statusCode, 200);
-    assert.equal(postInstallCurrentResponse.payload.updateState, "completed");
+    assert.equal(postInstallCurrentResponse.payload.version, installedStatus.version);
+    assert.equal(postInstallCurrentResponse.payload.updateState, "idle");
+    assert.equal(postInstallCurrentResponse.payload.availableVersion, "");
 
     const resetResponse = await requestJson(baseUrl, "/__dev/reset", "POST", null, {
       "X-Dev-Scenario": "happy-path",
@@ -162,6 +182,44 @@ async function main() {
     assert.equal(postResetCurrentResponse.statusCode, 200);
     assert.equal(postResetCurrentResponse.payload.updateState, "idle");
     assert.equal(postResetCurrentResponse.payload.updateChannel, "dev");
+
+    // A file without the page's own header comes from somebody else's page.
+    const foreignUpload = await requestJson(baseUrl, "/api/update/upload", "POST", "firmware", {
+      "X-Dev-Scenario": "happy-path",
+    });
+    assert.equal(foreignUpload.statusCode, 403);
+    assert.deepEqual(foreignUpload.payload, { success: false, error: "upload-forbidden" });
+
+    const uploadResponse = await requestJson(baseUrl, "/api/update/upload", "POST", "firmware", {
+      "X-Dev-Scenario": "happy-path",
+      "X-Firmware-Size": "8",
+    });
+    assert.equal(uploadResponse.statusCode, 200);
+    assert.deepEqual(uploadResponse.payload, { success: true, rebooting: true });
+    const uploadedStatus = await waitForRestart(baseUrl, "happy-path");
+    assert.notEqual(uploadedStatus.version, postResetCurrentResponse.payload.version);
+
+    // A refused firmware changes nothing, and the release found before can be tried again.
+    const refusedUpload = await requestJson(baseUrl, "/api/update/upload", "POST", "firmware", {
+      "X-Dev-Scenario": "ota-error",
+      "X-Firmware-Size": "8",
+    });
+    assert.equal(refusedUpload.statusCode, 400);
+    assert.equal(refusedUpload.payload.error, "firmware-other-hardware");
+
+    const refusedInstall = await requestJson(baseUrl, "/api/update/install", "POST", null, {
+      "X-Dev-Scenario": "ota-error",
+    });
+    assert.equal(refusedInstall.statusCode, 400);
+    assert.equal(refusedInstall.payload.error, "checksum-mismatch");
+
+    const afterRefusal = await requestJson(baseUrl, "/api/update/current", "GET", null, {
+      "X-Dev-Scenario": "ota-error",
+    });
+    assert.equal(afterRefusal.statusCode, 200);
+    assert.equal(afterRefusal.payload.updateState, "error");
+    assert.equal(afterRefusal.payload.updateError, "checksum-mismatch");
+    assert.notEqual(afterRefusal.payload.availableVersion, "");
 
     const networkSettingsResponse = await requestJson(baseUrl, "/api/settings/network", "GET", null, {
       "X-Dev-Scenario": "happy-path",

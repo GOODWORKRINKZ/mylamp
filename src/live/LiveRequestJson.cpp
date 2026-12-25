@@ -2,6 +2,8 @@
 
 #include <ArduinoJson.h>
 
+#include "web/JsonText.h"
+
 namespace lamp::live {
 
 namespace {
@@ -9,27 +11,6 @@ namespace {
 // Documents are sized from the input: effect sources are a few KB and live on the heap,
 // so a large request never overflows the loop task stack.
 constexpr size_t kJsonSlack = 512;
-
-std::string escapeJson(const std::string& input) {
-  std::string output;
-  output.reserve(input.size());
-
-  for (char ch : input) {
-    switch (ch) {
-      case '\\':
-        output += "\\\\";
-        break;
-      case '"':
-        output += "\\\"";
-        break;
-      default:
-        output += ch;
-        break;
-    }
-  }
-
-  return output;
-}
 
 }  // namespace
 
@@ -71,7 +52,7 @@ std::string buildDiagnosticResponseJson(bool ok, const std::vector<Diagnostic>& 
     json += "{";
     json += "\"line\":" + std::to_string(diagnostic.line) + ",";
     json += "\"column\":" + std::to_string(diagnostic.column) + ",";
-    json += "\"message\":\"" + escapeJson(diagnostic.message) + "\"";
+    json += "\"message\":\"" + web::escapeJson(diagnostic.message) + "\"";
     json += "}";
     if (index + 1 < diagnostics.size()) {
       json += ",";

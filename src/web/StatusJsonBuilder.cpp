@@ -1,124 +1,79 @@
 #include "web/StatusJsonBuilder.h"
 
-#include <iomanip>
-#include <sstream>
+#include "web/JsonText.h"
 
 namespace lamp::web {
 
 namespace {
 
-std::string escapeJson(const std::string& input) {
-  std::string output;
-  output.reserve(input.size());
-
-  for (char ch : input) {
-    switch (ch) {
-      case '\\':
-        output += "\\\\";
-        break;
-      case '"':
-        output += "\\\"";
-        break;
-      case '\n':
-        output += "\\n";
-        break;
-      case '\r':
-        output += "\\r";
-        break;
-      case '\t':
-        output += "\\t";
-        break;
-      default:
-        output += ch;
-        break;
-    }
-  }
-
-  return output;
-}
-
-void appendField(std::string& json, const char* key, const std::string& value, bool trailingComma) {
-  json += '"';
-  json += key;
-  json += "\":\"";
-  json += escapeJson(value);
-  json += '"';
-  if (trailingComma) {
-    json += ',';
-  }
-}
-
-void appendBoolField(std::string& json, const char* key, bool value, bool trailingComma) {
-  json += '"';
+// Every value is written with a leading comma; buildStatusJson drops the very first one, so
+// a field can be added or removed without minding which one is the last.
+void appendRaw(std::string& json, const char* key, const std::string& value) {
+  json += ",\"";
   json += key;
   json += "\":";
-  json += value ? "true" : "false";
-  if (trailingComma) {
-    json += ',';
-  }
+  json += value;
 }
 
-std::string formatFloat(float value) {
-  std::ostringstream stream;
-  stream << std::fixed << std::setprecision(2) << value;
-  std::string formatted = stream.str();
-
-  while (!formatted.empty() && formatted.back() == '0') {
-    formatted.pop_back();
-  }
-
-  if (!formatted.empty() && formatted.back() == '.') {
-    formatted.pop_back();
-  }
-
-  return formatted;
+void appendText(std::string& json, const char* key, const std::string& value) {
+  appendRaw(json, key, "\"" + escapeJson(value) + "\"");
 }
 
-void appendFloatField(std::string& json, const char* key, bool available, float value,
-                      bool trailingComma) {
-  json += '"';
-  json += key;
-  json += "\":";
-  json += available ? formatFloat(value) : "null";
-  if (trailingComma) {
-    json += ',';
-  }
+void appendBool(std::string& json, const char* key, bool value) {
+  appendRaw(json, key, value ? "true" : "false");
+}
+
+void appendCount(std::string& json, const char* key, uint32_t value) {
+  appendRaw(json, key, std::to_string(static_cast<unsigned long>(value)));
+}
+
+void appendReading(std::string& json, const char* key, bool available, float value) {
+  appendRaw(json, key, available ? formatDecimal(value) : "null");
 }
 
 }  // namespace
 
 std::string buildStatusJson(const StatusSnapshot& snapshot) {
-  std::string json = "{";
-  appendField(json, "version", snapshot.version, true);
-  appendField(json, "channel", snapshot.channel, true);
-  appendField(json, "board", snapshot.board, true);
-  appendField(json, "hardwareType", snapshot.hardwareType, true);
-  appendField(json, "updateChannel", snapshot.updateChannel, true);
-  appendField(json, "updateState", snapshot.updateState, true);
-  appendField(json, "availableVersion", snapshot.availableVersion, true);
-  appendField(json, "updateError", snapshot.updateError, true);
-  appendField(json, "networkMode", snapshot.networkMode, true);
-  appendField(json, "networkStatus", snapshot.networkStatus, true);
-  appendField(json, "clockStatus", snapshot.clockStatus, true);
-  appendField(json, "syncStatus", snapshot.syncStatus, true);
-  appendField(json, "currentTime", snapshot.currentTime, true);
-  appendField(json, "sensorStatus", snapshot.sensorStatus, true);
-  appendFloatField(json, "temperatureC", snapshot.sensorAvailable, snapshot.temperatureC, true);
-  appendFloatField(json, "humidityPercent", snapshot.sensorAvailable, snapshot.humidityPercent,
-                   true);
-  appendField(json, "activeEffect", snapshot.activeEffect, true);
-  appendField(json, "activePresetId", snapshot.activePresetId, true);
-  appendField(json, "activePresetName", snapshot.activePresetName, true);
-  appendBoolField(json, "autoplayEnabled", snapshot.autoplayEnabled, true);
-  appendField(json, "activePlaylistId", snapshot.activePlaylistId, true);
-  appendField(json, "liveErrorSummary", snapshot.liveErrorSummary, true);
-  appendFloatField(json, "fps", true, static_cast<float>(snapshot.fps), true);
-  appendFloatField(json, "loopUs", true, static_cast<float>(snapshot.loopUs), true);
-  appendFloatField(json, "minFrameTimeUs", true, static_cast<float>(snapshot.frameTimeMinUs), true);
-  appendFloatField(json, "maxFrameTimeUs", true, static_cast<float>(snapshot.frameTimeMaxUs), true);
-  appendFloatField(json, "avgFrameTimeUs", true, static_cast<float>(snapshot.frameTimeAvgUs), false);
-  json += '}';
-  return json;
+  std::string fields;
+  fields.reserve(1024);
+  appendText(fields, "version", snapshot.version);
+  appendText(fields, "channel", snapshot.channel);
+  appendText(fields, "board", snapshot.board);
+  appendText(fields, "hardwareType", snapshot.hardwareType);
+  appendText(fields, "updateChannel", snapshot.updateChannel);
+  appendText(fields, "updateState", snapshot.updateState);
+  appendText(fields, "availableVersion", snapshot.availableVersion);
+  appendText(fields, "updateError", snapshot.updateError);
+  appendText(fields, "networkMode", snapshot.networkMode);
+  appendText(fields, "networkStatus", snapshot.networkStatus);
+  appendText(fields, "clockStatus", snapshot.clockStatus);
+  appendText(fields, "syncStatus", snapshot.syncStatus);
+  appendText(fields, "currentTime", snapshot.currentTime);
+  appendText(fields, "sensorStatus", snapshot.sensorStatus);
+  appendReading(fields, "temperatureC", snapshot.sensorAvailable, snapshot.temperatureC);
+  appendReading(fields, "humidityPercent", snapshot.sensorAvailable, snapshot.humidityPercent);
+  appendText(fields, "activeEffect", snapshot.activeEffect);
+  appendText(fields, "activePresetId", snapshot.activePresetId);
+  appendText(fields, "activePresetName", snapshot.activePresetName);
+  appendBool(fields, "autoplayEnabled", snapshot.autoplayEnabled);
+  appendText(fields, "activePlaylistId", snapshot.activePlaylistId);
+  appendText(fields, "liveErrorSummary", snapshot.liveErrorSummary);
+  appendCount(fields, "fps", snapshot.fps);
+  appendCount(fields, "loopUs", snapshot.loopUs);
+  appendCount(fields, "minFrameTimeUs", snapshot.frameTimeMinUs);
+  appendCount(fields, "maxFrameTimeUs", snapshot.frameTimeMaxUs);
+  appendCount(fields, "avgFrameTimeUs", snapshot.frameTimeAvgUs);
+  appendCount(fields, "uptimeSeconds", snapshot.uptimeSeconds);
+  appendText(fields, "resetReason", snapshot.resetReason);
+  appendCount(fields, "freeHeapBytes", snapshot.freeHeapBytes);
+  appendCount(fields, "minFreeHeapBytes", snapshot.minFreeHeapBytes);
+  appendCount(fields, "largestFreeBlockBytes", snapshot.largestFreeBlockBytes);
+  appendRaw(fields, "wifiRssiDbm",
+            snapshot.wifiRssiAvailable ? std::to_string(snapshot.wifiRssiDbm) : "null");
+
+  fields[0] = '{';
+  fields += '}';
+  return fields;
 }
 
 }  // namespace lamp::web

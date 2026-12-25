@@ -1,6 +1,6 @@
 #include "live/dsl/Lexer.h"
 
-#include <sstream>
+#include <utility>
 #include <vector>
 
 namespace lamp::live::dsl {
@@ -199,19 +199,32 @@ void tokenizeForHeader(std::vector<Token>& tokens, const std::string& trimmed, u
   }
 }
 
+// The same lines std::getline would give, without the string stream: iostreams pull ~180 KB of
+// locale code into an image that has 1.5 MB to live in.
+std::vector<std::string> splitLines(const std::string& source) {
+  std::vector<std::string> lines;
+  size_t start = 0;
+  while (start < source.size()) {
+    size_t end = source.find('\n', start);
+    if (end == std::string::npos) {
+      end = source.size();
+    }
+
+    std::string line = source.substr(start, end - start);
+    if (!line.empty() && line.back() == '\r') {
+      line.pop_back();
+    }
+    lines.push_back(std::move(line));
+    start = end + 1U;
+  }
+  return lines;
+}
+
 }  // namespace
 
 bool Lexer::tokenize(const std::string& source, std::vector<Token>& tokens,
                      std::vector<lamp::live::Diagnostic>& diagnostics) const {
-  std::vector<std::string> lines;
-  std::stringstream stream(source);
-  std::string line;
-  while (std::getline(stream, line)) {
-    if (!line.empty() && line.back() == '\r') {
-      line.pop_back();
-    }
-    lines.push_back(line);
-  }
+  const std::vector<std::string> lines = splitLines(source);
 
   for (size_t index = 0; index < lines.size(); ++index) {
     const uint32_t lineNumber = static_cast<uint32_t>(index + 1U);

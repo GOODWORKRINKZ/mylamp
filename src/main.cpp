@@ -1,6 +1,9 @@
 #include <Arduino.h>
 #include <FastLED.h>
 #include <LittleFS.h>
+#include <WiFi.h>
+#include <esp_system.h>
+#include <esp_task_wdt.h>
 
 #include "AppConfig.h"
 #include "BuildInfo.h"
@@ -10,12 +13,14 @@
 #include "effects/ClockOverlay.h"
 #include "effects/EffectContext.h"
 #include "effects/EffectRegistry.h"
+#include "effects/ProgressColumn.h"
 #include "effects/SolidColorEffect.h"
 #include "embedded_resources.h"
 #include "live/PlaylistRepository.h"
 #include "live/runtime/LiveProgramService.h"
 #include "live/runtime/PlaylistScheduler.h"
 #include "network/ArduinoWiFiAdapter.h"
+#include "network/InternetLink.h"
 #include "network/NetworkPlanner.h"
 #include "network/WiFiManager.h"
 #include "live/runtime/RuntimeContext.h"
@@ -35,11 +40,17 @@
 #include "time/TimePlanner.h"
 #include "time/TimeRuntimeService.h"
 #include "update/ArduinoGitHubReleaseSource.h"
+#include "update/BootHealth.h"
 #include "update/Esp32FirmwareInstaller.h"
+#include "update/FirmwareImageWriter.h"
 #include "update/FirmwareUpdateService.h"
+#include "update/FirmwareUploadSession.h"
+#include "update/RunningImage.h"
 #include "web/LampWebServer.h"
 #include "web/StatusJsonBuilder.h"
 #include "web/TimeStatusJson.h"
+
+SET_LOOP_TASK_STACK_SIZE(lamp::config::kLoopStackBytes);
 
 namespace {
 
@@ -84,7 +95,10 @@ lamp::sensors::ArduinoAht30SensorSource g_sensorSource;
 lamp::sensors::SensorRuntimeService g_sensorRuntimeService;
 lamp::sensors::RuntimeSensorState g_sensorState;
 lamp::update::ArduinoGitHubReleaseSource g_releaseSource(lamp::BuildInfo::githubRepo);
-lamp::update::Esp32FirmwareInstaller g_firmwareInstaller;
+lamp::update::FirmwareImageWriter g_firmwareWriter;
+lamp::update::Esp32FirmwareInstaller g_firmwareInstaller(g_firmwareWriter);
+lamp::update::FirmwareUploadSession g_firmwareUpload(g_firmwareWriter);
+lamp::update::BootHealth g_bootHealth;
 lamp::update::FirmwareUpdateService g_updateService(
   lamp::update::BuildIdentity{"mylamp", lamp::BuildInfo::version, lamp::BuildInfo::channel,
                 lamp::BuildInfo::board, lamp::BuildInfo::hardwareType},
@@ -101,6 +115,7 @@ unsigned long g_lastTimeRefreshMs = 0;
 unsigned long g_lastSensorRefreshMs = 0;
 unsigned long g_lastPlaylistTickMs = 0;
 unsigned long g_lastRenderMs = 0;
+unsigned long g_lastProgressMs = 0;
 bool g_networkReconfigureRequested = false;
 bool g_fileSystemReady = false;
 bool g_restartRequested = false;
@@ -114,8 +129,6 @@ size_t g_frameTimeIndex = 0;
 size_t g_frameTimeFilled = 0;
 
 lamp::web::StatusSnapshot buildStatusSnapshot();
-lamp::update::FirmwareReleaseInfo checkForFirmwareUpdates(const std::string& channelOverride);
-bool installFirmwareUpdate(std::string& error);
 
 void renderEffectPass(unsigned long nowMs) {
   const unsigned long deltaMs = g_lastRenderMs == 0 ? 0 : nowMs - g_lastRenderMs;
@@ -179,6 +192,19 @@ void commitFrame() {
     g_leds[i] = CRGB(src.r, src.g, src.b);
   }
   FastLED.show();
+}
+
+// Writing a firmware image keeps the loop busy for up to a minute.
+void showUpdateProgress(size_t written, size_t total) {
+  const unsigned long nowMs = millis();
+  const bool complete = total > 0 && written >= total;
+  if (!complete && nowMs - g_lastProgressMs < lamp::config::kProgressFrameIntervalMs) {
+    return;
+  }
+  g_lastProgressMs = nowMs;
+  feedLoopWDT();
+  lamp::effects::renderProgressColumn(g_frameBuffer, written, total);
+  commitFrame();
 }
 
 void renderFrame(unsigned long nowMs) {
@@ -261,6 +287,27 @@ void refreshRuntimeState(const lamp::network::WiFiStartupResult& wifiResult) {
   g_webServer.setStatusSnapshot(buildStatusSnapshot());
 }
 
+const char* describeResetReason() {
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON:
+      return "power-on";
+    case ESP_RST_EXT:
+      return "external";
+    case ESP_RST_SW:
+      return "software";
+    case ESP_RST_PANIC:
+      return "panic";
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT:
+      return "watchdog";
+    case ESP_RST_BROWNOUT:
+      return "brownout";
+    default:
+      return "unknown";
+  }
+}
+
 lamp::web::TimeStatusSnapshot buildTimeStatusSnapshot();  // forward decl
 
 lamp::web::StatusSnapshot buildStatusSnapshot() {
@@ -318,6 +365,16 @@ lamp::web::StatusSnapshot buildStatusSnapshot() {
     snapshot.frameTimeMinUs = frameMin;
     snapshot.frameTimeMaxUs = frameMax;
     snapshot.frameTimeAvgUs = static_cast<uint32_t>(frameSum / g_frameTimeFilled);
+  }
+
+  snapshot.uptimeSeconds = millis() / 1000UL;
+  snapshot.resetReason = describeResetReason();
+  snapshot.freeHeapBytes = ESP.getFreeHeap();
+  snapshot.minFreeHeapBytes = ESP.getMinFreeHeap();
+  snapshot.largestFreeBlockBytes = ESP.getMaxAllocHeap();
+  snapshot.wifiRssiAvailable = lamp::network::hasInternetLink();
+  if (snapshot.wifiRssiAvailable) {
+    snapshot.wifiRssiDbm = WiFi.RSSI();
   }
 
   return snapshot;
@@ -396,6 +453,29 @@ bool installFirmwareUpdate(std::string& error) {
   return installed;
 }
 
+bool isReachableAsConfigured() {
+  if (g_settings.network.preferredMode == lamp::network::NetworkMode::kClient) {
+    return lamp::network::hasInternetLink();
+  }
+  return g_networkState.activeMode == lamp::network::NetworkMode::kAccessPoint;
+}
+
+void judgeNewFirmware(unsigned long nowMs) {
+  switch (g_bootHealth.observe(nowMs, isReachableAsConfigured())) {
+    case lamp::update::BootVerdict::kNone:
+      break;
+    case lamp::update::BootVerdict::kKeep:
+      Serial.println("update: the new firmware works, keeping it");
+      lamp::update::keepRunningImage();
+      break;
+    case lamp::update::BootVerdict::kRollBack:
+      Serial.println("update: no network with the new firmware, going back");
+      lamp::update::returnToPreviousImage();
+      lamp::update::keepRunningImage();  // Nothing to return to.
+      break;
+  }
+}
+
 void printBootBanner() {
   Serial.println();
   Serial.println("mylamp bootstrap");
@@ -458,6 +538,10 @@ void setup() {
   FastLED.show();
 
   initializeFileSystem();
+  // Formatting the file system on the very first start takes long: watch only from here on.
+  esp_task_wdt_init(lamp::config::kLoopWatchdogSeconds, true);
+  enableLoopWDT();
+  g_bootHealth = lamp::update::BootHealth(lamp::update::isRunningImageOnProbation());
   if (!g_settingsBackend.begin()) {
     Serial.println("settings: failed to initialize NVS backend, using defaults");
   } else {
@@ -466,7 +550,9 @@ void setup() {
   FastLED.setBrightness(lamp::settings::normalizeBrightness(g_settings.display.brightness));
   g_webServer.setSettingsCallbacks(getCurrentSettings, saveAndApplySettings);
   g_webServer.setFrameProvider(captureLogicalFrame);
+  g_firmwareWriter.setProgressCallback(showUpdateProgress);
   g_webServer.setUpdateCallbacks(checkForFirmwareUpdates, installFirmwareUpdate);
+  g_webServer.setFirmwareUpload(&g_firmwareUpload, []() { g_restartRequested = true; });
   g_webServer.setTimeStatusCallback(buildTimeStatusSnapshot);
   g_webServer.setPresetServices(&g_presetRepository, &g_liveProgramService);
   g_webServer.setPlaylistServices(&g_playlistRepository, &g_presetRepository, &g_playlistScheduler,
@@ -504,6 +590,7 @@ void loop() {
     refreshRuntimeState(wifiResult);
   }
   const unsigned long now = millis();
+  judgeNewFirmware(now);
   const unsigned long playlistDeltaMs = g_lastPlaylistTickMs == 0 ? 0 : now - g_lastPlaylistTickMs;
   g_lastPlaylistTickMs = now;
   g_playlistScheduler.syncWithRuntime(g_liveProgramService);

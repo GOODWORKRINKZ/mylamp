@@ -6,8 +6,9 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "test": "npm run test:layout && npm run test:mock",
-    "test:layout": "rm -rf .tmp-tests && npm exec -- tsc --outDir .tmp-tests --module NodeNext --moduleResolution NodeNext --target ES2020 ./src/ui/shellTemplate.ts && node ./test/layout.test.mjs",
+    "test": "npm run test:types && npm run test:pages && npm run test:mock",
+    "test:types": "tsc --noEmit -p tsconfig.json",
+    "test:pages": "rm -rf .tmp-tests && tsc --outDir .tmp-tests --module NodeNext --moduleResolution NodeNext --target ES2020 ./src/ui/shellTemplate.ts ./src/ui/updateMessages.ts && node ./test/layout.test.mjs && node ./test/update-messages.test.mjs",
     "test:mock": "node ./test/mock-api.test.mjs"
   },
   "devDependencies": {

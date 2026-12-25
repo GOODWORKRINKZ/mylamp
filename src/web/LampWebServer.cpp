@@ -1,8 +1,12 @@
 #include "web/LampWebServer.h"
 
 #include <pgmspace.h>
+#include <stdlib.h>
+
+#include <utility>
 
 #include "embedded_resources.h"
+#include "web/JsonText.h"
 #include "web/TimeStatusJson.h"
 
 namespace lamp::web {
@@ -17,6 +21,14 @@ lamp::live::Diagnostic makeDiagnostic(uint32_t line, uint32_t column,
   diagnostic.message = message;
   return diagnostic;
 }
+
+// A web page from elsewhere cannot send a request with a header of its own unless the lamp
+// allows it, and the lamp does not: only its own page is able to replace the firmware.
+constexpr const char* kFirmwareSizeHeader = "X-Firmware-Size";
+constexpr const char* kUploadForbidden = "upload-forbidden";
+
+// The tag of the page the browser already has.
+constexpr const char* kIfNoneMatchHeader = "If-None-Match";
 
 std::string buildNotImplementedLiveResponse(const std::string& fallbackMessage) {
   std::vector<lamp::live::Diagnostic> diagnostics;
@@ -46,40 +58,10 @@ void sendPlaylistApiResponse(WebServer& server, const PlaylistApiResponse& respo
   server.send(response.statusCode, "application/json", response.body.c_str());
 }
 
-std::string escapeJsonValue(const std::string& input) {
-  std::string output;
-  output.reserve(input.size());
-
-  for (char ch : input) {
-    switch (ch) {
-      case '\\':
-        output += "\\\\";
-        break;
-      case '"':
-        output += "\\\"";
-        break;
-      case '\n':
-        output += "\\n";
-        break;
-      case '\r':
-        output += "\\r";
-        break;
-      case '\t':
-        output += "\\t";
-        break;
-      default:
-        output += ch;
-        break;
-    }
-  }
-
-  return output;
-}
-
 std::string buildUpdateSettingsJson(const lamp::settings::AppSettings& settings) {
   std::string json = "{";
   json += "\"channel\":\"";
-  json += escapeJsonValue(settings.update.channel);
+  json += escapeJson(settings.update.channel);
   json += "\"}";
   return json;
 }
@@ -95,14 +77,14 @@ std::string buildDisplaySettingsJson(const lamp::settings::AppSettings& settings
 
 std::string buildCurrentUpdateJson(const StatusSnapshot& snapshot) {
   std::string json = "{";
-  json += "\"version\":\"" + escapeJsonValue(snapshot.version) + "\",";
-  json += "\"channel\":\"" + escapeJsonValue(snapshot.channel) + "\",";
-  json += "\"board\":\"" + escapeJsonValue(snapshot.board) + "\",";
-  json += "\"hardwareType\":\"" + escapeJsonValue(snapshot.hardwareType) + "\",";
-  json += "\"updateChannel\":\"" + escapeJsonValue(snapshot.updateChannel) + "\",";
-  json += "\"updateState\":\"" + escapeJsonValue(snapshot.updateState) + "\",";
-  json += "\"availableVersion\":\"" + escapeJsonValue(snapshot.availableVersion) + "\",";
-  json += "\"updateError\":\"" + escapeJsonValue(snapshot.updateError) + "\"}";
+  json += "\"version\":\"" + escapeJson(snapshot.version) + "\",";
+  json += "\"channel\":\"" + escapeJson(snapshot.channel) + "\",";
+  json += "\"board\":\"" + escapeJson(snapshot.board) + "\",";
+  json += "\"hardwareType\":\"" + escapeJson(snapshot.hardwareType) + "\",";
+  json += "\"updateChannel\":\"" + escapeJson(snapshot.updateChannel) + "\",";
+  json += "\"updateState\":\"" + escapeJson(snapshot.updateState) + "\",";
+  json += "\"availableVersion\":\"" + escapeJson(snapshot.availableVersion) + "\",";
+  json += "\"updateError\":\"" + escapeJson(snapshot.updateError) + "\"}";
   return json;
 }
 
@@ -110,13 +92,22 @@ std::string buildCheckUpdatesJson(const lamp::update::FirmwareReleaseInfo& relea
   std::string json = "{";
   json += "\"hasUpdate\":";
   json += release.available ? "true" : "false";
-  json += ",\"channel\":\"" + escapeJsonValue(release.channel) + "\",";
-  json += "\"version\":\"" + escapeJsonValue(release.version) + "\",";
-  json += "\"assetName\":\"" + escapeJsonValue(release.assetName) + "\",";
-  json += "\"downloadUrl\":\"" + escapeJsonValue(release.assetUrl) + "\",";
-  json += "\"checksumUrl\":\"" + escapeJsonValue(release.checksumUrl) + "\",";
-  json += "\"error\":\"" + escapeJsonValue(release.error) + "\"}";
+  json += ",\"channel\":\"" + escapeJson(release.channel) + "\",";
+  json += "\"version\":\"" + escapeJson(release.version) + "\",";
+  json += "\"assetName\":\"" + escapeJson(release.assetName) + "\",";
+  json += "\"downloadUrl\":\"" + escapeJson(release.assetUrl) + "\",";
+  json += "\"checksumUrl\":\"" + escapeJson(release.checksumUrl) + "\",";
+  json += "\"error\":\"" + escapeJson(release.error) + "\"}";
   return json;
+}
+
+void sendInstallResult(WebServer& server, bool installed, const std::string& error) {
+  if (installed) {
+    server.send(200, "application/json", "{\"success\":true,\"rebooting\":true}");
+    return;
+  }
+  const std::string json = "{\"success\":false,\"error\":\"" + escapeJson(error) + "\"}";
+  server.send(error == kUploadForbidden ? 403 : 400, "application/json", json.c_str());
 }
 
 }  // namespace
@@ -125,6 +116,8 @@ LampWebServer::LampWebServer() : server_(80) {}
 
 void LampWebServer::begin() {
   registerRoutes();
+  const char* headers[] = {kFirmwareSizeHeader, kIfNoneMatchHeader};
+  server_.collectHeaders(headers, sizeof(headers) / sizeof(headers[0]));
   server_.begin();
 }
 
@@ -162,6 +155,12 @@ void LampWebServer::setUpdateCallbacks(UpdateChecker checker, UpdateInstaller in
   installUpdate_ = installer;
 }
 
+void LampWebServer::setFirmwareUpload(update::IFirmwareUpload* upload,
+                                      std::function<void()> onInstalled) {
+  firmwareUpload_ = upload;
+  onFirmwareInstalled_ = std::move(onInstalled);
+}
+
 void LampWebServer::setTimeStatusCallback(TimeStatusGetter getter) {
   timeStatusGetter_ = getter;
 }
@@ -187,6 +186,8 @@ void LampWebServer::registerRoutes() {
   server_.on("/api/update/current", HTTP_GET, [this]() { handleCurrentUpdate(); });
   server_.on("/api/update/check", HTTP_POST, [this]() { handleCheckUpdates(); });
   server_.on("/api/update/install", HTTP_POST, [this]() { handleInstallUpdate(); });
+  server_.on("/api/update/upload", HTTP_POST, [this]() { handleFirmwareUploaded(); },
+             [this]() { receiveFirmwareFile(); });
   server_.on("/api/update/settings", HTTP_GET, [this]() { handleGetUpdateSettings(); });
   server_.on("/api/update/settings", HTTP_POST, [this]() { handleUpdateSettings(); });
   server_.on("/api/live/validate", HTTP_POST, [this]() { handleLiveValidate(); });
@@ -214,21 +215,22 @@ void LampWebServer::handleNotFound() {
 
 void LampWebServer::handleRoot() {
   sendEmbeddedAsset(
-      makeCompressedTextAsset(indexHtml, indexHtml_len, "text/html; charset=utf-8"));
+      makeCompressedTextAsset(indexHtml, indexHtml_len, "text/html; charset=utf-8", indexHtml_tag));
 }
 
 void LampWebServer::handleFavicon() {
-  sendEmbeddedAsset(makeCompressedTextAsset(faviconSvg, faviconSvg_len, "image/svg+xml"));
+  sendEmbeddedAsset(
+      makeCompressedTextAsset(faviconSvg, faviconSvg_len, "image/svg+xml", faviconSvg_tag));
 }
 
 void LampWebServer::handleScript() {
-  sendEmbeddedAsset(
-      makeCompressedTextAsset(scriptJs, scriptJs_len, "application/javascript; charset=utf-8"));
+  sendEmbeddedAsset(makeCompressedTextAsset(
+      scriptJs, scriptJs_len, "application/javascript; charset=utf-8", scriptJs_tag));
 }
 
 void LampWebServer::handleStyles() {
   sendEmbeddedAsset(
-      makeCompressedTextAsset(stylesCss, stylesCss_len, "text/css; charset=utf-8"));
+      makeCompressedTextAsset(stylesCss, stylesCss_len, "text/css; charset=utf-8", stylesCss_tag));
 }
 
 void LampWebServer::handleStatus() {
@@ -388,15 +390,59 @@ void LampWebServer::handleInstallUpdate() {
 
   std::string error;
   const bool installed = installUpdate_(error);
-  if (!installed) {
-    server_.send(400, "application/json",
-                 (std::string("{\"success\":false,\"error\":\"") +
-                  escapeJsonValue(error) + "\"}")
-                     .c_str());
+  sendInstallResult(server_, installed, error);
+}
+
+// Called by the web server for every piece of the file, before handleFirmwareUploaded(). After
+// a failure the rest of the file is let through: the browser reads the answer only then.
+void LampWebServer::receiveFirmwareFile() {
+  if (firmwareUpload_ == nullptr) {
     return;
   }
 
-  server_.send(200, "application/json", "{\"success\":true,\"rebooting\":true}");
+  const HTTPUpload& piece = server_.upload();
+  if (piece.status == UPLOAD_FILE_START) {
+    beginFirmwareFile();
+    return;
+  }
+  if (piece.status == UPLOAD_FILE_ABORTED) {
+    firmwareUpload_->abort();
+    firmwareUploadError_ = "upload-aborted";
+    return;
+  }
+  if (!firmwareUploadError_.empty()) {
+    return;
+  }
+
+  if (piece.status == UPLOAD_FILE_WRITE) {
+    firmwareUpload_->write(piece.buf, piece.currentSize, firmwareUploadError_);
+  } else if (piece.status == UPLOAD_FILE_END) {
+    firmwareInstalled_ = firmwareUpload_->finish(firmwareUploadError_);
+    if (firmwareInstalled_ && onFirmwareInstalled_) {
+      onFirmwareInstalled_();
+    }
+  }
+}
+
+void LampWebServer::beginFirmwareFile() {
+  firmwareInstalled_ = false;
+  firmwareUploadError_.clear();
+
+  const String size = server_.header(kFirmwareSizeHeader);
+  if (size.isEmpty()) {
+    firmwareUploadError_ = kUploadForbidden;
+    return;
+  }
+  firmwareUpload_->begin(strtoul(size.c_str(), nullptr, 10), firmwareUploadError_);
+}
+
+void LampWebServer::handleFirmwareUploaded() {
+  if (!firmwareInstalled_ && firmwareUploadError_.empty()) {
+    firmwareUploadError_ = "upload-empty";
+  }
+  sendInstallResult(server_, firmwareInstalled_, firmwareUploadError_);
+  firmwareInstalled_ = false;
+  firmwareUploadError_.clear();
 }
 
 void LampWebServer::handleLiveValidate() {
@@ -543,6 +589,15 @@ void LampWebServer::handlePlaylistByPath() {
 }
 
 void LampWebServer::sendEmbeddedAsset(const EmbeddedAsset& asset) {
+  // The browser asks every time but downloads the page again only after an update.
+  if (asset.tag != nullptr) {
+    server_.sendHeader("Cache-Control", "no-cache");
+    server_.sendHeader("ETag", asset.tag);
+  }
+  if (browserHasAsset(asset, server_.header(kIfNoneMatchHeader).c_str())) {
+    server_.send(304);
+    return;
+  }
   if (isCompressedAsset(asset)) {
     server_.sendHeader("Content-Encoding", asset.contentEncoding);
   }
