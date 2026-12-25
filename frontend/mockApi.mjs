@@ -9,6 +9,13 @@ const uptimeAtFirstMs = 5 * 60 * 60 * 1000;
 // A restarting lamp leaves this many requests without an answer.
 const silentRequestsOnRestart = 2;
 
+const addressAtHome = "192.168.1.50";
+const addressInOwnNetwork = "192.168.4.1";
+// The home network of the mock lets everybody in except for this password.
+const rejectedPassword = "wrong-password";
+// The lamp tells this many times that it is still on its way into the home network.
+const reportsOnTheWayHome = 2;
+
 const defaultScenarioId = "happy-path";
 const validScenarios = new Set([
   "happy-path",
@@ -118,6 +125,105 @@ function makeNetworkSettings(overrides = {}) {
   };
 }
 
+function describeNetworkSettings({ mode, accessPointName, clientSsid, clientPassword }) {
+  return { mode, accessPointName, clientSsid, clientPasswordSaved: clientPassword !== "" };
+}
+
+// The same rules and codes as in src/web/NetworkSettingsJson.cpp.
+function findNetworkMistake({ mode, accessPointName = "", clientSsid = "", clientPassword = "" }) {
+  if (mode !== "client" && mode !== "ap") {
+    return "invalid-mode";
+  }
+  if (Buffer.byteLength(accessPointName) > 32) {
+    return "network-name-too-long";
+  }
+  if (mode === "ap") {
+    return "";
+  }
+  if (!clientSsid) {
+    return "network-name-required";
+  }
+  if (Buffer.byteLength(clientSsid) > 32) {
+    return "network-name-too-long";
+  }
+  const passwordBytes = Buffer.byteLength(clientPassword);
+  if (passwordBytes > 0 && passwordBytes < 8) {
+    return "password-too-short";
+  }
+  return passwordBytes > 64 ? "password-too-long" : "";
+}
+
+function saveNetworkSettings(settings, { mode, accessPointName, clientSsid, clientPassword }) {
+  settings.mode = mode;
+  settings.accessPointName = accessPointName || "MYLAMP";
+  if (mode === "client") {
+    if (clientPassword || clientSsid !== settings.clientSsid) {
+      settings.clientPassword = clientPassword || "";
+    }
+    settings.clientSsid = clientSsid;
+  }
+}
+
+// Where the lamp ends up with these settings.
+function findNetworkPlace(scenarioId, { mode, clientPassword }) {
+  if (mode === "ap") {
+    return { link: "access-point", problem: "", ownNetworkUp: true };
+  }
+  if (scenarioId === "offline-ish") {
+    return { link: "fallback", problem: "network-not-found", ownNetworkUp: true };
+  }
+  if (clientPassword === rejectedPassword) {
+    return { link: "fallback", problem: "password-rejected", ownNetworkUp: true };
+  }
+  return { link: "online", problem: "", ownNetworkUp: false };
+}
+
+function moveLamp(state, scenarioId) {
+  const previous = state.network;
+  const next = findNetworkPlace(scenarioId, state.networkSettings);
+  if (next.link === "access-point") {
+    // The page was opened in the home network and stays there without the lamp.
+    state.silentRequests = previous.link === "online" ? Infinity : 0;
+    state.network = next;
+    return;
+  }
+
+  // Its own network changes the channel together with the only radio and is lost for a moment.
+  state.silentRequests = 1;
+  state.reportsOnTheWay = reportsOnTheWayHome;
+  state.network = { link: "connecting", problem: "", ownNetworkUp: previous.ownNetworkUp };
+  state.nextNetwork = { ...next, ownNetworkUp: next.ownNetworkUp || previous.ownNetworkUp };
+}
+
+function comeCloserToHome(state) {
+  if (state.network.link !== "connecting") {
+    return;
+  }
+  if (state.reportsOnTheWay > 0) {
+    state.reportsOnTheWay -= 1;
+  } else {
+    state.network = state.nextNetwork;
+  }
+}
+
+// The same words as in src/network/NetworkReport.cpp.
+function reportNetwork({ network, networkSettings }) {
+  const { accessPointName, clientSsid } = networkSettings;
+  const { link, problem, ownNetworkUp } = network;
+  const online = link === "online";
+  const connecting = link === "connecting";
+  return {
+    networkMode: online || connecting ? "client" : "ap",
+    networkStatus: online ? addressAtHome : connecting ? `WiFi: ${clientSsid}` : `AP: ${accessPointName}`,
+    networkLink: link,
+    networkAddress: online ? addressAtHome : ownNetworkUp ? addressInOwnNetwork : "",
+    networkProblem: problem,
+    homeNetwork: link === "access-point" ? "" : clientSsid,
+    ownNetwork: ownNetworkUp ? accessPointName : "",
+    wifiRssiDbm: online ? -67 : null,
+  };
+}
+
 function makeTimeSettings(overrides = {}) {
   return {
     timezone: "UTC0",
@@ -136,7 +242,6 @@ function createMockState(scenarioId) {
     version: runningVersion,
     channel: "dev",
     board: "esp32-c3-supermini",
-    networkMode: "ap",
     clockStatus: "Clock: NTP ok",
     syncStatus: "ntp_synced",
     currentTime: "21:14:08",
@@ -146,13 +251,12 @@ function createMockState(scenarioId) {
   switch (scenarioId) {
     case "autoplay":
       return {
-        networkSettings: makeNetworkSettings(),
+        networkSettings: makeNetworkSettings({ mode: "client", clientSsid: "HomeWiFi", clientPassword: "secret123" }),
         timeSettings: makeTimeSettings({ timezone: "EET-2EEST,M3.5.0/3,M10.5.0/4" }),
         presets,
         playlists,
         status: {
           ...common,
-          networkStatus: "AP: MYLAMP-DEV",
           sensorStatus: "Sensor: ok",
           temperatureC: 24.6,
           humidityPercent: 41.2,
@@ -175,7 +279,6 @@ function createMockState(scenarioId) {
         playlists,
         status: {
           ...common,
-          networkStatus: "AP: MYLAMP-DEV",
           sensorStatus: "Sensor: ok",
           temperatureC: 23.1,
           humidityPercent: 44.8,
@@ -199,7 +302,6 @@ function createMockState(scenarioId) {
         playlists,
         status: {
           ...common,
-          networkStatus: "WiFi: reconnecting",
           sensorStatus: "Sensor: stale",
           temperatureC: 22.4,
           humidityPercent: 39.7,
@@ -223,7 +325,6 @@ function createMockState(scenarioId) {
         playlists,
         status: {
           ...common,
-          networkStatus: "AP: MYLAMP-DEV",
           sensorStatus: "Sensor: unavailable",
           temperatureC: null,
           humidityPercent: null,
@@ -246,7 +347,6 @@ function createMockState(scenarioId) {
         playlists,
         status: {
           ...common,
-          networkStatus: "AP: MYLAMP-DEV",
           sensorStatus: "Sensor: ok",
           temperatureC: 24.0,
           humidityPercent: 40.4,
@@ -271,7 +371,6 @@ function createMockState(scenarioId) {
         playlists,
         status: {
           ...common,
-          networkStatus: "AP: MYLAMP-DEV",
           sensorStatus: "Sensor: ok",
           temperatureC: 24.2,
           humidityPercent: 40.1,
@@ -289,16 +388,16 @@ function createMockState(scenarioId) {
   }
 }
 
-function withDeviceDefaults(state) {
+function withDeviceDefaults(state, scenarioId) {
   state.display = { brightness: 32, maxBrightness: 96 };
   state.startedAt = Date.now() - uptimeAtFirstMs;
   state.silentRequests = 0;
+  state.network = findNetworkPlace(scenarioId, state.networkSettings);
   Object.assign(state.status, {
     resetReason: "power-on",
     freeHeapBytes: 143360,
     minFreeHeapBytes: 98304,
     largestFreeBlockBytes: 110592,
-    wifiRssiDbm: state.networkSettings.mode === "client" ? -67 : null,
     fps: 58,
     loopUs: 16400,
     avgFrameTimeUs: 16400,
@@ -317,7 +416,7 @@ function restartWith(state, version) {
 
 function getState(scenarioId) {
   if (!scenarioState.has(scenarioId)) {
-    scenarioState.set(scenarioId, withDeviceDefaults(createMockState(scenarioId)));
+    scenarioState.set(scenarioId, withDeviceDefaults(createMockState(scenarioId), scenarioId));
   }
   return scenarioState.get(scenarioId);
 }
@@ -365,7 +464,7 @@ export function buildMockFrame(nowMs = Date.now()) {
 }
 
 function resetState(scenarioId) {
-  const seeded = withDeviceDefaults(createMockState(scenarioId));
+  const seeded = withDeviceDefaults(createMockState(scenarioId), scenarioId);
   scenarioState.set(scenarioId, seeded);
   return seeded;
 }
@@ -466,7 +565,7 @@ export async function handleApi(req, res) {
 
   if (pathname.startsWith("/api/") && state.silentRequests > 0) {
     state.silentRequests -= 1;
-    sendJson(res, 503, { error: "restarting" });
+    sendJson(res, 503, { error: "lamp-silent" });
     return true;
   }
 
@@ -496,43 +595,28 @@ export async function handleApi(req, res) {
   }
 
   if (pathname === "/api/status" && method === "GET") {
+    comeCloserToHome(state);
     const uptimeSeconds = Math.floor((Date.now() - state.startedAt) / 1000);
-    sendJson(res, 200, { ...state.status, uptimeSeconds });
+    sendJson(res, 200, { ...state.status, ...reportNetwork(state), uptimeSeconds });
     return true;
   }
 
   if (pathname === "/api/settings/network" && method === "GET") {
-    sendJson(res, 200, {
-      mode: state.networkSettings.mode,
-      accessPointName: state.networkSettings.accessPointName,
-      clientSsid: state.networkSettings.clientSsid,
-    });
+    sendJson(res, 200, describeNetworkSettings(state.networkSettings));
     return true;
   }
 
   if (pathname === "/api/settings/network" && method === "POST") {
     const payload = parseRequestBody(await readBody(req));
-    const mode = payload && (payload.mode === "ap" || payload.mode === "client") ? payload.mode : "";
-    if (!mode) {
-      sendJson(res, 400, { error: "invalid mode" });
+    const error = findNetworkMistake(payload);
+    if (error) {
+      sendJson(res, 400, { error });
       return true;
     }
 
-    state.networkSettings.mode = mode;
-    state.networkSettings.accessPointName = payload.accessPointName || "MYLAMP";
-    state.networkSettings.clientSsid = payload.clientSsid || "";
-    state.networkSettings.clientPassword = payload.clientPassword || "";
-    state.status.networkMode = mode;
-    state.status.wifiRssiDbm = mode === "client" ? -67 : null;
-    state.status.networkStatus = mode === "client"
-      ? `WiFi: ${state.networkSettings.clientSsid || "configured"}`
-      : `AP: ${state.networkSettings.accessPointName}`;
-
-    sendJson(res, 200, {
-      mode: state.networkSettings.mode,
-      accessPointName: state.networkSettings.accessPointName,
-      clientSsid: state.networkSettings.clientSsid,
-    });
+    saveNetworkSettings(state.networkSettings, payload);
+    moveLamp(state, scenarioId);
+    sendJson(res, 200, describeNetworkSettings(state.networkSettings));
     return true;
   }
 

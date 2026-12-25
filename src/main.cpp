@@ -21,8 +21,9 @@
 #include "live/runtime/PlaylistScheduler.h"
 #include "network/ArduinoWiFiAdapter.h"
 #include "network/InternetLink.h"
-#include "network/NetworkPlanner.h"
-#include "network/WiFiManager.h"
+#include "network/LampAnnouncement.h"
+#include "network/NetworkReport.h"
+#include "network/WiFiSupervisor.h"
 #include "live/runtime/RuntimeContext.h"
 #include "live/PresetRepository.h"
 #include "sensors/ArduinoAht30SensorSource.h"
@@ -83,9 +84,8 @@ lamp::storage::LittleFsFileStore g_fileStore(LittleFS);
 lamp::live::PresetRepository g_presetRepository(g_fileStore);
 lamp::live::PlaylistRepository g_playlistRepository(g_fileStore);
 lamp::network::ArduinoWiFiAdapter g_wifiAdapter;
-lamp::network::WiFiManager g_wifiManager;
-lamp::network::NetworkPlanner g_networkPlanner;
-lamp::network::PlannedNetworkState g_networkState;
+lamp::network::WiFiSupervisor g_wifi(g_wifiAdapter);
+lamp::network::LampAnnouncement g_announcement;
 lamp::time::ArduinoNtpTimeSource g_timeSource;
 lamp::time::TimePlanner g_timePlanner;
 lamp::time::PlannedTimeState g_timeState;
@@ -116,7 +116,9 @@ unsigned long g_lastSensorRefreshMs = 0;
 unsigned long g_lastPlaylistTickMs = 0;
 unsigned long g_lastRenderMs = 0;
 unsigned long g_lastProgressMs = 0;
-bool g_networkReconfigureRequested = false;
+unsigned long g_lastWiFiTickMs = 0;
+unsigned long g_networkChangeRequestedMs = 0;
+bool g_networkChangeRequested = false;
 bool g_fileSystemReady = false;
 bool g_restartRequested = false;
 bool g_wasLiveActive = false;
@@ -278,13 +280,33 @@ void refreshSensorState() {
   g_sensorState = g_sensorRuntimeService.refresh(g_sensorState, g_sensorSource);
 }
 
-void refreshRuntimeState(const lamp::network::WiFiStartupResult& wifiResult) {
-  const bool clientActive = wifiResult.activeMode == lamp::network::NetworkMode::kClient;
-  g_networkState = g_networkPlanner.planStartup(
-      g_settings.network, clientActive, clientActive, wifiResult.ipAddress);
-  g_timeState = g_timePlanner.plan(g_settings.clock, g_networkState, g_timeSource.hasValidTime());
+void refreshTime() {
+  const bool online = g_wifi.state().link == lamp::network::WiFiLink::kOnline;
+  g_timeState = g_timePlanner.plan(g_settings.clock, online, g_timeSource.hasValidTime());
   g_runtimeTimeState = g_timeRuntimeService.refresh(g_settings.clock, g_timeState, g_timeSource);
+}
+
+void printNetworkState() {
+  const lamp::network::NetworkReport report =
+      lamp::network::buildNetworkReport(g_wifi.state(), g_settings.network);
+  Serial.print("network: ");
+  Serial.print(report.link.c_str());
+  Serial.print(" (");
+  Serial.print(report.statusLine.c_str());
+  Serial.print(") ");
+  Serial.print(report.address.c_str());
+  Serial.print(" ");
+  Serial.println(report.problem.c_str());
+}
+
+// The network has come up, gone or moved to another address.
+void applyNetworkState() {
+  if (!g_wifi.state().address.empty()) {
+    g_announcement.announce();
+  }
+  refreshTime();
   g_webServer.setStatusSnapshot(buildStatusSnapshot());
+  printNetworkState();
 }
 
 const char* describeResetReason() {
@@ -322,9 +344,7 @@ lamp::web::StatusSnapshot buildStatusSnapshot() {
                                   ? g_updateService.status().lastRelease.version
                                   : std::string();
   snapshot.updateError = g_updateService.status().error;
-  snapshot.networkMode =
-      g_networkState.activeMode == lamp::network::NetworkMode::kClient ? "client" : "ap";
-  snapshot.networkStatus = g_networkState.statusLine;
+  snapshot.network = lamp::network::buildNetworkReport(g_wifi.state(), g_settings.network);
   snapshot.clockStatus = g_timeState.statusLine;
   snapshot.syncStatus = buildTimeStatusSnapshot().syncStatus;
   snapshot.currentTime = g_runtimeTimeState.currentTime;
@@ -414,23 +434,18 @@ lamp::settings::AppSettings getCurrentSettings() {
 }
 
 void saveAndApplySettings(const lamp::settings::AppSettings& settings) {
-  const bool networkChanged = settings.network.preferredMode != g_settings.network.preferredMode ||
-                              settings.network.accessPointName != g_settings.network.accessPointName ||
-                              settings.network.clientSsid != g_settings.network.clientSsid ||
-                              settings.network.clientPassword != g_settings.network.clientPassword;
-  const bool clockChanged = settings.clock.enabled != g_settings.clock.enabled ||
-                            settings.clock.showCachedTimeWhenOffline != g_settings.clock.showCachedTimeWhenOffline ||
-                            settings.clock.timezone != g_settings.clock.timezone;
   g_settings = settings;
   if (!lamp::settings::saveSettingsIfReady(g_settings, g_settingsBackend)) {
     Serial.println("settings: save skipped because NVS backend is unavailable");
   }
   FastLED.setBrightness(lamp::settings::normalizeBrightness(g_settings.display.brightness));
-  g_timeState = g_timePlanner.plan(g_settings.clock, g_networkState, g_timeSource.hasValidTime());
-  g_runtimeTimeState = g_timeRuntimeService.refresh(g_settings.clock, g_timeState, g_timeSource);
+  refreshTime();
   g_webServer.setStatusSnapshot(buildStatusSnapshot());
-  g_networkReconfigureRequested = networkChanged;
-  (void)clockChanged;
+}
+
+void requestNetworkChange() {
+  g_networkChangeRequested = true;
+  g_networkChangeRequestedMs = millis();
 }
 
 lamp::update::FirmwareReleaseInfo checkForFirmwareUpdates(const std::string& channelOverride) {
@@ -453,11 +468,27 @@ bool installFirmwareUpdate(std::string& error) {
   return installed;
 }
 
+// The lamp's own network raised for want of the home one does not count: a new firmware has
+// to get where the previous one was.
 bool isReachableAsConfigured() {
-  if (g_settings.network.preferredMode == lamp::network::NetworkMode::kClient) {
-    return lamp::network::hasInternetLink();
+  const lamp::network::WiFiState& wifi = g_wifi.state();
+  return wifi.link == lamp::network::WiFiLink::kOnline ||
+         (wifi.link == lamp::network::WiFiLink::kAccessPoint && wifi.ownNetworkUp);
+}
+
+void tendNetwork(unsigned long nowMs) {
+  if (g_networkChangeRequested &&
+      nowMs - g_networkChangeRequestedMs >= lamp::config::kNetworkChangeDelayMs) {
+    g_networkChangeRequested = false;
+    g_wifi.configure(g_settings.network, nowMs);
   }
-  return g_networkState.activeMode == lamp::network::NetworkMode::kAccessPoint;
+  if (nowMs - g_lastWiFiTickMs < lamp::config::kWiFiTickIntervalMs) {
+    return;
+  }
+  g_lastWiFiTickMs = nowMs;
+  if (g_wifi.tick(nowMs)) {
+    applyNetworkState();
+  }
 }
 
 void judgeNewFirmware(unsigned long nowMs) {
@@ -506,12 +537,6 @@ void printBootBanner() {
     Serial.print("active effect: ");
     Serial.println(effect->name());
   }
-  Serial.print("network mode: ");
-  Serial.println(g_networkState.activeMode == lamp::network::NetworkMode::kClient ? "client" : "ap");
-  Serial.print("network status: ");
-  Serial.println(g_networkState.statusLine.c_str());
-  Serial.print("time sync: ");
-  Serial.println(g_networkState.timeSyncAllowed ? "enabled" : "disabled");
   Serial.print("clock state: ");
   Serial.println(g_timeState.statusLine.c_str());
   Serial.print("current time: ");
@@ -526,29 +551,36 @@ void printBootBanner() {
   }
 }
 
-}  // namespace
-
-void setup() {
-  Serial.begin(115200);
-  delay(200);
-
+// Before anything slow, so that the lamp lights up as soon as it gets power.
+void startPicture() {
   FastLED.addLeds<WS2812B, lamp::config::kLedDataPin, GRB>(g_leds, lamp::config::kPixelCount);
-  FastLED.setBrightness(lamp::config::kDefaultBrightness);
-  FastLED.clear();
-  FastLED.show();
+  FastLED.setBrightness(lamp::settings::normalizeBrightness(g_settings.display.brightness));
+  g_effectRegistry.add(g_bootEffect);
+  std::vector<lamp::live::Diagnostic> diagnostics;
+  g_liveProgramService.runTemporary(kFireplaceSource, diagnostics);
+  renderFrame(0);
+}
 
-  initializeFileSystem();
-  // Formatting the file system on the very first start takes long: watch only from here on.
-  esp_task_wdt_init(lamp::config::kLoopWatchdogSeconds, true);
-  enableLoopWDT();
-  g_bootHealth = lamp::update::BootHealth(lamp::update::isRunningImageOnProbation());
+void startLog() {
+#if ARDUINO_USB_CDC_ON_BOOT
+  // The lamp usually stands without a computer: what nobody reads is dropped, not waited for.
+  Serial.setTxBufferSize(lamp::config::kLogBufferBytes);
+  Serial.setTxTimeoutMs(0);
+#endif
+  Serial.begin(115200);
+}
+
+void loadSettings() {
   if (!g_settingsBackend.begin()) {
     Serial.println("settings: failed to initialize NVS backend, using defaults");
-  } else {
-    lamp::settings::loadSettingsIfReady(g_settingsBackend, g_settings);
+    return;
   }
-  FastLED.setBrightness(lamp::settings::normalizeBrightness(g_settings.display.brightness));
+  lamp::settings::loadSettingsIfReady(g_settingsBackend, g_settings);
+}
+
+void connectWebServer() {
   g_webServer.setSettingsCallbacks(getCurrentSettings, saveAndApplySettings);
+  g_webServer.setNetworkSavedCallback(requestNetworkChange);
   g_webServer.setFrameProvider(captureLogicalFrame);
   g_firmwareWriter.setProgressCallback(showUpdateProgress);
   g_webServer.setUpdateCallbacks(checkForFirmwareUpdates, installFirmwareUpdate);
@@ -557,21 +589,24 @@ void setup() {
   g_webServer.setPresetServices(&g_presetRepository, &g_liveProgramService);
   g_webServer.setPlaylistServices(&g_playlistRepository, &g_presetRepository, &g_playlistScheduler,
                                   &g_liveProgramService);
-  const lamp::network::WiFiStartupResult wifiResult =
-      g_wifiManager.startup(g_settings.network, g_wifiAdapter);
-  refreshRuntimeState(wifiResult);
-  g_effectRegistry.add(g_bootEffect);
+}
+
+}  // namespace
+
+void setup() {
+  startLog();
+  loadSettings();
+  startPicture();
+  initializeFileSystem();
+  // Formatting the file system on the very first start takes long: watch only from here on.
+  esp_task_wdt_init(lamp::config::kLoopWatchdogSeconds, true);
+  enableLoopWDT();
+  g_bootHealth = lamp::update::BootHealth(lamp::update::isRunningImageOnProbation());
+  connectWebServer();
   refreshSensorState();
-  g_webServer.setStatusSnapshot(buildStatusSnapshot());
+  g_wifi.configure(g_settings.network, millis());
+  applyNetworkState();
   g_webServer.begin();
-
-  // Auto-start fireplace effect at boot.
-  {
-    std::vector<lamp::live::Diagnostic> diag;
-    g_liveProgramService.runTemporary(kFireplaceSource, diag);
-  }
-
-  renderFrame(0);
 #if APP_IS_DEV
   printBootBanner();
 #endif
@@ -583,13 +618,8 @@ void loop() {
     delay(250);
     ESP.restart();
   }
-  if (g_networkReconfigureRequested) {
-    g_networkReconfigureRequested = false;
-    const lamp::network::WiFiStartupResult wifiResult =
-        g_wifiManager.startup(g_settings.network, g_wifiAdapter);
-    refreshRuntimeState(wifiResult);
-  }
   const unsigned long now = millis();
+  tendNetwork(now);
   judgeNewFirmware(now);
   const unsigned long playlistDeltaMs = g_lastPlaylistTickMs == 0 ? 0 : now - g_lastPlaylistTickMs;
   g_lastPlaylistTickMs = now;
@@ -613,8 +643,7 @@ void loop() {
 #if APP_IS_DEV
     Serial.print("heartbeat uptime_ms=");
     Serial.println(now);
-    Serial.print("network status: ");
-    Serial.println(g_networkState.statusLine.c_str());
+    printNetworkState();
     Serial.print("clock state: ");
     Serial.println(g_timeState.statusLine.c_str());
     Serial.print("sensor state: ");
