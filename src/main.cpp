@@ -250,6 +250,7 @@ void prepareContent() {
   if (presets.empty()) {
     seedFactoryPresets();
   }
+  g_presetRepository.titles();  // Read them now, not when somebody opens the page.
 
 #if APP_IS_DEV
   Serial.print("filesystem: mounted presets=");
@@ -362,10 +363,7 @@ lamp::web::StatusSnapshot buildStatusSnapshot() {
   const lamp::live::runtime::LiveProgramState liveState = g_liveProgramService.state();
   snapshot.activePresetId = liveState.activePresetId;
   if (!snapshot.activePresetId.empty()) {
-    lamp::live::PresetModel preset;
-    if (g_presetRepository.load(snapshot.activePresetId, preset)) {
-      snapshot.activePresetName = preset.name;
-    }
+    snapshot.activePresetName = g_presetRepository.nameOf(snapshot.activePresetId);
   }
   snapshot.autoplayEnabled = liveState.autoplayActive;
   snapshot.activePlaylistId = g_playlistScheduler.state().activePlaylistId;

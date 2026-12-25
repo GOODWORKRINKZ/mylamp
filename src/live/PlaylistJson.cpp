@@ -2,11 +2,11 @@
 
 #include <ArduinoJson.h>
 
+#include "live/JsonCapacity.h"
+
 namespace lamp::live {
 
 namespace {
-
-constexpr size_t kPlaylistJsonCapacity = 2048;
 
 bool readRequiredString(JsonVariantConst variant, std::string& output) {
   if (!variant.is<const char*>()) {
@@ -19,19 +19,29 @@ bool readRequiredString(JsonVariantConst variant, std::string& output) {
 
 }  // namespace
 
-std::string buildPlaylistJson(const PlaylistModel& playlist) {
-  StaticJsonDocument<kPlaylistJsonCapacity> document;
-  document["id"] = playlist.id;
-  document["name"] = playlist.name;
-  document["repeat"] = playlist.repeat;
+size_t capacityOfPlaylist(const PlaylistModel& playlist) {
+  return JSON_OBJECT_SIZE(4) + JSON_ARRAY_SIZE(playlist.entries.size()) +
+         playlist.entries.size() * JSON_OBJECT_SIZE(3);
+}
 
-  JsonArray entries = document.createNestedArray("entries");
+void describePlaylist(const PlaylistModel& playlist, JsonObject output) {
+  // Pointers to the texts, not copies: the document is gone before the playlist is.
+  output["id"] = playlist.id.c_str();
+  output["name"] = playlist.name.c_str();
+  output["repeat"] = playlist.repeat;
+
+  JsonArray entries = output.createNestedArray("entries");
   for (const PlaylistEntry& entry : playlist.entries) {
     JsonObject jsonEntry = entries.createNestedObject();
-    jsonEntry["presetId"] = entry.presetId;
+    jsonEntry["presetId"] = entry.presetId.c_str();
     jsonEntry["durationSec"] = entry.durationSec;
     jsonEntry["enabled"] = entry.enabled;
   }
+}
+
+std::string buildPlaylistJson(const PlaylistModel& playlist) {
+  DynamicJsonDocument document(capacityOfPlaylist(playlist));
+  describePlaylist(playlist, document.to<JsonObject>());
 
   std::string json;
   serializeJson(document, json);
@@ -39,7 +49,7 @@ std::string buildPlaylistJson(const PlaylistModel& playlist) {
 }
 
 bool parsePlaylistJson(const std::string& json, PlaylistModel& playlist) {
-  StaticJsonDocument<kPlaylistJsonCapacity> document;
+  DynamicJsonDocument document(capacityToParse(json));
   if (deserializeJson(document, json) != DeserializationError::Ok) {
     return false;
   }

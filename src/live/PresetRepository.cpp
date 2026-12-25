@@ -1,9 +1,21 @@
 #include "live/PresetRepository.h"
 
+#include <algorithm>
+
 #include "live/PresetJson.h"
 #include "storage/ContentPaths.h"
 
 namespace lamp::live {
+
+namespace {
+
+std::vector<PresetTitle>::iterator findTitle(std::vector<PresetTitle>& titles,
+                                             const std::string& id) {
+  return std::find_if(titles.begin(), titles.end(),
+                      [&id](const PresetTitle& title) { return title.id == id; });
+}
+
+}  // namespace
 
 PresetRepository::PresetRepository(storage::IFileStore& fileStore) : fileStore_(fileStore) {}
 
@@ -16,7 +28,20 @@ bool PresetRepository::save(const PresetModel& preset) {
     return false;
   }
 
-  return fileStore_.writeText(storage::presetPath(preset.id), buildPresetJson(preset));
+  if (!fileStore_.writeText(storage::presetPath(preset.id), buildPresetJson(preset))) {
+    return false;
+  }
+
+  if (titlesRead_) {
+    const PresetTitle title{preset.id, preset.name, preset.updatedAt};
+    const auto known = findTitle(titles_, preset.id);
+    if (known == titles_.end()) {
+      titles_.push_back(title);
+    } else {
+      *known = title;
+    }
+  }
+  return true;
 }
 
 bool PresetRepository::load(const std::string& id, PresetModel& preset) const {
@@ -32,34 +57,43 @@ bool PresetRepository::load(const std::string& id, PresetModel& preset) const {
   return parsePresetJson(json, preset);
 }
 
-std::vector<PresetModel> PresetRepository::list() const {
-  std::vector<PresetModel> presets;
-  if (!isReady()) {
-    return presets;
-  }
-
-  const std::vector<std::string> paths = fileStore_.list("/presets/");
-  for (const std::string& path : paths) {
-    std::string json;
-    if (!fileStore_.readText(path, json)) {
-      continue;
-    }
-
-    PresetModel preset;
-    if (parsePresetJson(json, preset)) {
-      presets.push_back(preset);
-    }
-  }
-
-  return presets;
-}
-
 bool PresetRepository::remove(const std::string& id) {
-  if (!isReady()) {
+  if (!isReady() || !fileStore_.remove(storage::presetPath(id))) {
     return false;
   }
 
-  return fileStore_.remove(storage::presetPath(id));
+  const auto known = findTitle(titles_, id);
+  if (known != titles_.end()) {
+    titles_.erase(known);
+  }
+  return true;
+}
+
+const std::vector<PresetTitle>& PresetRepository::titles() const {
+  if (!titlesRead_ && isReady()) {
+    readTitles();
+  }
+  return titles_;
+}
+
+std::string PresetRepository::nameOf(const std::string& id) const {
+  for (const PresetTitle& title : titles()) {
+    if (title.id == id) {
+      return title.name;
+    }
+  }
+  return "";
+}
+
+void PresetRepository::readTitles() const {
+  titlesRead_ = true;
+  for (const std::string& path : fileStore_.list("/presets/")) {
+    std::string json;
+    PresetModel preset;
+    if (fileStore_.readText(path, json) && parsePresetJson(json, preset)) {
+      titles_.push_back({preset.id, preset.name, preset.updatedAt});
+    }
+  }
 }
 
 }  // namespace lamp::live

@@ -178,6 +178,34 @@ void test_playlist_api_reports_storage_unavailable_when_store_is_not_ready() {
                                     .statusCode);
 }
 
+void test_long_playlist_is_saved_and_listed_whole() {
+  MemoryFileStore fileStore;
+  lamp::live::PlaylistRepository repository(fileStore);
+  std::string body = "{\"name\":\"Все сразу\",\"repeat\":true,\"entries\":[";
+  for (int number = 0; number < 100; ++number) {
+    body += (number == 0 ? "" : ",");
+    body += "{\"presetId\":\"preset-" + std::to_string(number) + "\",\"durationSec\":60,\"enabled\":true}";
+  }
+  body += "]}";
+
+  for (const char* id : {"first", "second", "third"}) {
+    TEST_ASSERT_EQUAL_INT(200, lamp::web::handlePutPlaylistRequest(repository, id, body).statusCode);
+  }
+
+  lamp::live::PlaylistModel playlist;
+  TEST_ASSERT_TRUE(repository.load("third", playlist));
+  TEST_ASSERT_EQUAL_UINT32(100U, static_cast<uint32_t>(playlist.entries.size()));
+  TEST_ASSERT_EQUAL_STRING("preset-99", playlist.entries.back().presetId.c_str());
+
+  const std::string list = lamp::web::handleListPlaylistsRequest(repository).body;
+  size_t shown = 0;
+  for (size_t place = list.find("\"preset-99\""); place != std::string::npos;
+       place = list.find("\"preset-99\"", place + 1)) {
+    ++shown;
+  }
+  TEST_ASSERT_EQUAL_UINT32(3U, static_cast<uint32_t>(shown));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -186,5 +214,6 @@ int main(int argc, char** argv) {
   UNITY_BEGIN();
   RUN_TEST(test_playlist_api_helpers_create_update_delete_start_and_stop);
   RUN_TEST(test_playlist_api_reports_storage_unavailable_when_store_is_not_ready);
+  RUN_TEST(test_long_playlist_is_saved_and_listed_whole);
   return UNITY_END();
 }
