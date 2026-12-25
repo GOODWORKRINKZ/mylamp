@@ -446,7 +446,7 @@ button:disabled, .field-stack input:disabled, .field-stack select:disabled {
   color: var(--muted);
 }
 
-/* ===== SHARED: key-value, status-note, items ===== */
+/* ===== SHARED: key-value, items ===== */
 .key-value {
   display: flex;
   justify-content: space-between;
@@ -457,14 +457,6 @@ button:disabled, .field-stack input:disabled, .field-stack select:disabled {
 }
 .key-value span { color: var(--muted); }
 .key-value strong { text-align: right; color: var(--text); }
-
-.status-note {
-  padding: 0.6rem 0.75rem;
-  border-radius: 14px;
-  background: rgba(214,85,47,0.08);
-  color: var(--text);
-  font-size: 0.84rem;
-}
 
 .item-list {
   list-style: none;
@@ -870,6 +862,7 @@ button:disabled, .field-stack input:disabled, .field-stack select:disabled {
 }
 .modal__summary { color: var(--text); }
 .modal__hint { font-size: 0.85rem; color: var(--muted); }
+.modal__hint code { white-space: nowrap; }
 .modal__progress { width: 100%; height: 0.6rem; accent-color: var(--accent); }
 .modal__actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .modal__actions > * { flex: 1 1 160px; }

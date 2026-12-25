@@ -31,6 +31,7 @@ class LampWebServer {
   using SettingsSaver = std::function<void(const settings::AppSettings&)>;
   using UpdateChecker = std::function<update::FirmwareReleaseInfo(const std::string& channelOverride)>;
   using UpdateInstaller = std::function<bool(std::string& error)>;
+  using StatusGetter = std::function<StatusSnapshot()>;
   using TimeStatusGetter = std::function<TimeStatusSnapshot()>;
   // Fills `out` with the current logical frame: 16 rows (height) × 32 columns (around the
   // cylinder) × RGB, row-major. Used by the browser preview.
@@ -40,7 +41,7 @@ class LampWebServer {
 
   void begin();
   void loop();
-  void setStatusSnapshot(StatusSnapshot snapshot);
+  void setStatusCallback(StatusGetter getter);
   void setSettingsCallbacks(SettingsGetter getter, SettingsSaver saver);
   // Called on every "save" of the network form, even with nothing changed: the user asks
   // the lamp to try once more.
@@ -92,7 +93,7 @@ class LampWebServer {
   void sendEmbeddedAsset(const EmbeddedAsset& asset);
 
   WebServer server_;
-  StatusSnapshot snapshot_;
+  StatusGetter statusGetter_;
   SettingsGetter getSettings_;
   SettingsSaver saveSettings_;
   std::function<void()> onNetworkSaved_;

@@ -5,6 +5,7 @@
 
 #include "FrameBuffer.h"
 #include "MatrixLayout.h"
+#include "effects/ClockOverlay.h"
 #include "live/Diagnostic.h"
 #include "live/PresetModel.h"
 #include "live/runtime/LiveProgramService.h"
@@ -39,6 +40,19 @@ lamp::Rgb renderPixel(lamp::live::runtime::LiveProgramService& service, uint16_t
   TEST_ASSERT_TRUE(service.render(runtimeContext, frameBuffer));
   // FrameBuffer rows follow DSL y (height), columns follow DSL x (around the cylinder).
   return frameBuffer.getPixel(static_cast<int16_t>(y), static_cast<int16_t>(x));
+}
+
+uint16_t litInRows(const lamp::FrameBuffer& frameBuffer, int16_t first, int16_t last) {
+  uint16_t lit = 0;
+  for (int16_t row = first; row <= last; ++row) {
+    for (int16_t column = 0; column < 32; ++column) {
+      const lamp::Rgb pixel = frameBuffer.getPixel(row, column);
+      if (pixel.r != 0 || pixel.g != 0 || pixel.b != 0) {
+        ++lit;
+      }
+    }
+  }
+  return lit;
 }
 
 void test_temporary_run_activates_program_and_renders() {
@@ -109,6 +123,33 @@ void test_manual_run_stops_autoplay_immediately() {
   TEST_ASSERT_TRUE(state.temporary);
 }
 
+void test_clock_waits_for_the_time_and_its_second_line_for_a_sensor() {
+  lamp::live::runtime::LiveProgramService service;
+  std::vector<lamp::live::Diagnostic> diagnostics;
+  TEST_ASSERT_TRUE(service.runTemporary(kSimpleSource, diagnostics));
+
+  const lamp::effects::ClockOverlay overlay;
+  lamp::MatrixLayout layout;
+  lamp::live::runtime::RuntimeContext runtimeContext;
+  runtimeContext.temperatureC = 22.0f;
+  runtimeContext.humidityPercent = 50.0f;
+
+  lamp::FrameBuffer unknownTime(layout);
+  TEST_ASSERT_TRUE(service.render(runtimeContext, unknownTime, &overlay, ""));
+  TEST_ASSERT_EQUAL_UINT16(1U, litInRows(unknownTime, 0, 15));  // the dot of the picture
+
+  // Digits take rows 1..5, the temperature and the humidity rows 8..12.
+  lamp::FrameBuffer withoutSensor(layout);
+  TEST_ASSERT_TRUE(service.render(runtimeContext, withoutSensor, &overlay, "12:34:56"));
+  TEST_ASSERT_GREATER_THAN_UINT16(20U, litInRows(withoutSensor, 1, 5));
+  TEST_ASSERT_EQUAL_UINT16(0U, litInRows(withoutSensor, 6, 15));
+
+  runtimeContext.sensorAvailable = true;
+  lamp::FrameBuffer withSensor(layout);
+  TEST_ASSERT_TRUE(service.render(runtimeContext, withSensor, &overlay, "12:34:56"));
+  TEST_ASSERT_GREATER_THAN_UINT16(20U, litInRows(withSensor, 8, 12));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -119,5 +160,6 @@ int main(int argc, char** argv) {
   RUN_TEST(test_activate_preset_sets_active_preset_state);
   RUN_TEST(test_stop_program_clears_active_state_and_rendering);
   RUN_TEST(test_manual_run_stops_autoplay_immediately);
+  RUN_TEST(test_clock_waits_for_the_time_and_its_second_line_for_a_sensor);
   return UNITY_END();
 }

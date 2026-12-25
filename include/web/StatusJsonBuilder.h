@@ -18,9 +18,8 @@ struct StatusSnapshot {
   std::string availableVersion;
   std::string updateError;
   network::NetworkReport network;
-  std::string clockStatus;
-  std::string syncStatus;
-  std::string currentTime;
+  std::string syncStatus;   // offline | asking | synced | no-answer
+  std::string currentTime;  // "HH:MM:SS"; empty until the time is known
   std::string sensorStatus;
   bool sensorAvailable = false;
   float temperatureC = 0.0f;

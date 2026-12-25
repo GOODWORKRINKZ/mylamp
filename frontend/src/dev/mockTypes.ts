@@ -17,7 +17,6 @@ export type StatusPayload = {
   networkProblem: string;
   homeNetwork: string;
   ownNetwork: string;
-  clockStatus: string;
   syncStatus: string;
   currentTime: string;
   sensorStatus: string;
@@ -80,6 +79,14 @@ export type NetworkSettingsPayload = {
 
 export type TimeSettingsPayload = {
   timezone: string;
+};
+
+export type ClockPayload = {
+  currentTime: string;
+  timezone: string;
+  epoch: number;
+  syncStatus: string;
+  syncedAt: number;
 };
 
 export type PresetPayload = {

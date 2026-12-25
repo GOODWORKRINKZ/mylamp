@@ -29,7 +29,7 @@ void test_clock_overlay_renders_binary_columns_for_current_time() {
   lamp::FrameBuffer buffer(layout);
   lamp::effects::ClockOverlay overlay;
 
-  overlay.render("12:34:56", buffer, true, 0U, 0.0f, 0.0f, false);
+  overlay.render("12:34:56", buffer, 0U, 0.0f, 0.0f, false);
 
   uint16_t litPixels = 0;
   uint16_t separatorPixels = 0;
@@ -49,13 +49,13 @@ void test_clock_overlay_renders_binary_columns_for_current_time() {
   TEST_ASSERT_GREATER_THAN_UINT16(0U, separatorPixels);
 }
 
-void test_clock_overlay_skips_invalid_time_or_hidden_state() {
+void test_clock_overlay_skips_invalid_or_unknown_time() {
   lamp::MatrixLayout layout;
   lamp::FrameBuffer buffer(layout);
   lamp::effects::ClockOverlay overlay;
 
-  overlay.render("bad", buffer, true, 0U, 0.0f, 0.0f, false);
-  overlay.render("12:34:56", buffer, false, 0U, 0.0f, 0.0f, false);
+  overlay.render("bad", buffer, 0U, 0.0f, 0.0f, true);
+  overlay.render("", buffer, 0U, 0.0f, 0.0f, true);
 
   for (uint16_t index = 0; index < buffer.size(); ++index) {
     const lamp::Rgb pixel = buffer.pixelAtIndex(index);
@@ -73,6 +73,6 @@ int main(int argc, char** argv) {
   UNITY_BEGIN();
   RUN_TEST(test_solid_color_effect_fills_entire_buffer);
   RUN_TEST(test_clock_overlay_renders_binary_columns_for_current_time);
-  RUN_TEST(test_clock_overlay_skips_invalid_time_or_hidden_state);
+  RUN_TEST(test_clock_overlay_skips_invalid_or_unknown_time);
   return UNITY_END();
 }

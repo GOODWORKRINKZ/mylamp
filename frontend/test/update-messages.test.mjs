@@ -61,11 +61,11 @@ function testReturnTellsWhichFirmwareRuns({ describeReturn }) {
   assert.match(describeReturn(previous, "", previous), /как и было/);
 }
 
-function testHealthReadsNaturally({ describeHealth, describeUptime }) {
-  assert.equal(describeUptime(59), "меньше минуты");
-  assert.equal(describeUptime(60), "1 мин");
-  assert.equal(describeUptime(2 * 3600 + 5 * 60), "2 ч 5 мин");
-  assert.equal(describeUptime(3 * 86400 + 4 * 3600), "3 дн 4 ч");
+function testHealthReadsNaturally({ describeHealth }, { describeDuration }) {
+  assert.equal(describeDuration(59), "меньше минуты");
+  assert.equal(describeDuration(60), "1 мин");
+  assert.equal(describeDuration(2 * 3600 + 5 * 60), "2 ч 5 мин");
+  assert.equal(describeDuration(3 * 86400 + 4 * 3600), "3 дн 4 ч");
 
   const health = { uptimeSeconds: 60, resetReason: "power-on", freeHeapBytes: 143360, wifiRssiDbm: -60 };
   assert.equal(
@@ -86,10 +86,11 @@ function testHealthReadsNaturally({ describeHealth, describeUptime }) {
 
 async function main() {
   const messages = await import("../.tmp-tests/updateMessages.js");
+  const commonMessages = await import("../.tmp-tests/commonMessages.js");
   testEveryErrorCodeIsExplained(messages);
   testEveryUpdateStateIsDescribed(messages);
   testReturnTellsWhichFirmwareRuns(messages);
-  testHealthReadsNaturally(messages);
+  testHealthReadsNaturally(messages, commonMessages);
 }
 
 main().catch((error) => {

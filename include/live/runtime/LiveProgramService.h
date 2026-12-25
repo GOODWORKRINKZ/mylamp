@@ -33,8 +33,7 @@ class LiveProgramService {
   LiveProgramState state() const;
   bool render(const RuntimeContext& runtimeContext, lamp::FrameBuffer& frameBuffer,
               const void* clockOverlay = nullptr,
-              const std::string& currentTime = "",
-              bool clockVisible = true) const;
+              const std::string& currentTime = "") const;
 
  private:
   bool compileSource(const std::string& source, CompiledProgram& program,

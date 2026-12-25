@@ -1,6 +1,8 @@
 // What the network window and the bottom line say. The lamp tells where it is with short words;
-// here they become Russian sentences that also tell what to do next. No imports and no DOM: the
-// tests compile this file alone and compare it with the words in the firmware sources.
+// here they become Russian sentences that also tell what to do next. No DOM: the tests run this
+// file in Node and compare it with the words in the firmware sources.
+
+import { explainError } from "./commonMessages.js";
 
 export type NetworkFacts = {
   networkLink: string;
@@ -26,15 +28,10 @@ const errorTexts: Record<string, string> = {
   "network-name-too-long": "Имя сети слишком длинное: помещается 32 латинские буквы или 16 русских.",
   "password-too-short": "Пароль Wi‑Fi не бывает короче 8 знаков.",
   "password-too-long": "Пароль слишком длинный: помещается 64 знака.",
-  "lamp-silent": "Лампа не отвечает. Проверь, что она включена и в той же сети.",
 };
 
 export function explainNetworkError(code: string): string {
-  const [, status] = /^lamp-http-(\d+)$/.exec(code) ?? [];
-  if (status) {
-    return `Лампа ответила ошибкой ${status}. Обнови страницу и попробуй ещё раз.`;
-  }
-  return errorTexts[code] ?? `Неизвестная ошибка: ${code}.`;
+  return explainError(code, errorTexts);
 }
 
 // What the choice of a network means, before it is made.

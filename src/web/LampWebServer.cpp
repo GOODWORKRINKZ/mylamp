@@ -125,8 +125,8 @@ void LampWebServer::loop() {
   server_.handleClient();
 }
 
-void LampWebServer::setStatusSnapshot(StatusSnapshot snapshot) {
-  snapshot_ = snapshot;
+void LampWebServer::setStatusCallback(StatusGetter getter) {
+  statusGetter_ = getter;
 }
 
 void LampWebServer::setSettingsCallbacks(SettingsGetter getter, SettingsSaver saver) {
@@ -238,7 +238,12 @@ void LampWebServer::handleStyles() {
 }
 
 void LampWebServer::handleStatus() {
-  server_.send(200, "application/json", buildStatusJson(snapshot_).c_str());
+  if (!statusGetter_) {
+    server_.send(500, "application/json", "{\"error\":\"status unavailable\"}");
+    return;
+  }
+
+  server_.send(200, "application/json", buildStatusJson(statusGetter_()).c_str());
 }
 
 void LampWebServer::handleGetNetworkSettings() {
@@ -377,7 +382,12 @@ void LampWebServer::handleUpdateSettings() {
 }
 
 void LampWebServer::handleCurrentUpdate() {
-  server_.send(200, "application/json", buildCurrentUpdateJson(snapshot_).c_str());
+  if (!statusGetter_) {
+    server_.send(500, "application/json", "{\"error\":\"status unavailable\"}");
+    return;
+  }
+
+  server_.send(200, "application/json", buildCurrentUpdateJson(statusGetter_()).c_str());
 }
 
 void LampWebServer::handleCheckUpdates() {
