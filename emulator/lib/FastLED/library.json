@@ -1,0 +1,5 @@
+{
+  "name": "FastLED",
+  "version": "0.0.0",
+  "description": "Stands in for FastLED on the emulated chip"
+}
