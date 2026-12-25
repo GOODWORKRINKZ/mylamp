@@ -198,6 +198,25 @@ void test_preset_api_reports_storage_unavailable_when_store_is_not_ready() {
                             .statusCode);
 }
 
+void test_list_shows_every_preset_however_many_there_are() {
+  MemoryFileStore fileStore;
+  lamp::live::PresetRepository repository(fileStore);
+  for (int number = 0; number < 120; ++number) {
+    const std::string id = "preset-" + std::to_string(number);
+    TEST_ASSERT_EQUAL_INT(200, lamp::web::handlePutPresetRequest(
+                                   repository, id,
+                                   makePresetBody("Новогодняя гирлянда", escapeJsonString(makeValidDslSource()).c_str()))
+                                   .statusCode);
+  }
+
+  const std::string list = lamp::web::handleListPresetsRequest(repository).body;
+  for (int number = 0; number < 120; ++number) {
+    TEST_ASSERT_NOT_EQUAL(-1, static_cast<int>(
+                                  list.find("\"id\":\"preset-" + std::to_string(number) + "\"")));
+  }
+  TEST_ASSERT_EQUAL_CHAR('}', list.back());
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -207,5 +226,6 @@ int main(int argc, char** argv) {
   RUN_TEST(test_preset_api_helpers_save_get_and_list_presets);
   RUN_TEST(test_preset_api_helpers_update_activate_and_delete_presets);
   RUN_TEST(test_preset_api_reports_storage_unavailable_when_store_is_not_ready);
+  RUN_TEST(test_list_shows_every_preset_however_many_there_are);
   return UNITY_END();
 }

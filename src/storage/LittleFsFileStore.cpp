@@ -56,12 +56,12 @@ bool LittleFsFileStore::readText(const std::string& path, std::string& content) 
     return false;
   }
 
-  content.clear();
-  while (file.available()) {
-    content.push_back(static_cast<char>(file.read()));
-  }
+  content.resize(file.size());
+  const size_t count = content.empty()
+                           ? 0
+                           : file.read(reinterpret_cast<uint8_t*>(&content[0]), content.size());
   file.close();
-  return true;
+  return count == content.size();
 }
 
 bool LittleFsFileStore::remove(const std::string& path) {

@@ -2,14 +2,12 @@
 
 #include <ArduinoJson.h>
 
+#include "live/JsonCapacity.h"
 #include "live/PlaylistJson.h"
 
 namespace lamp::web {
 
 namespace {
-
-constexpr size_t kPlaylistRequestCapacity = 2048;
-constexpr size_t kPlaylistListCapacity = 4096;
 
 PlaylistApiResponse makeJsonResponse(int statusCode, const std::string& body) {
   PlaylistApiResponse response;
@@ -35,21 +33,14 @@ bool readRequiredString(JsonObjectConst root, const char* key, std::string& outp
 }
 
 std::string buildPlaylistListJson(const std::vector<lamp::live::PlaylistModel>& playlists) {
-  StaticJsonDocument<kPlaylistListCapacity> document;
+  size_t capacity = JSON_OBJECT_SIZE(1) + JSON_ARRAY_SIZE(playlists.size());
+  for (const lamp::live::PlaylistModel& playlist : playlists) {
+    capacity += lamp::live::capacityOfPlaylist(playlist);
+  }
+  DynamicJsonDocument document(capacity);
   JsonArray items = document.createNestedArray("items");
   for (const lamp::live::PlaylistModel& playlist : playlists) {
-    JsonObject item = items.createNestedObject();
-    item["id"] = playlist.id;
-    item["name"] = playlist.name;
-    item["repeat"] = playlist.repeat;
-
-    JsonArray entries = item.createNestedArray("entries");
-    for (const lamp::live::PlaylistEntry& entry : playlist.entries) {
-      JsonObject jsonEntry = entries.createNestedObject();
-      jsonEntry["presetId"] = entry.presetId;
-      jsonEntry["durationSec"] = entry.durationSec;
-      jsonEntry["enabled"] = entry.enabled;
-    }
+    lamp::live::describePlaylist(playlist, items.createNestedObject());
   }
 
   std::string body;
@@ -59,7 +50,7 @@ std::string buildPlaylistListJson(const std::vector<lamp::live::PlaylistModel>& 
 
 bool parsePlaylistUpsertBody(const std::string& playlistId, const std::string& body,
                             lamp::live::PlaylistModel& playlist) {
-  StaticJsonDocument<kPlaylistRequestCapacity> document;
+  DynamicJsonDocument document(lamp::live::capacityToParse(body));
   if (deserializeJson(document, body) != DeserializationError::Ok) {
     return false;
   }

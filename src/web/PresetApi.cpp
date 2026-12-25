@@ -9,7 +9,6 @@ namespace lamp::web {
 namespace {
 
 constexpr size_t kPresetRequestCapacity = 768;  // slack on top of the body size
-constexpr size_t kPresetListCapacity = 4096;
 
 PresetApiResponse makeJsonResponse(int statusCode, const std::string& body) {
   PresetApiResponse response;
@@ -83,14 +82,16 @@ bool parsePresetUpsertBody(const std::string& presetId, const std::string& body,
   return true;
 }
 
-std::string buildPresetListJson(const std::vector<lamp::live::PresetModel>& presets) {
-  StaticJsonDocument<kPresetListCapacity> document;
+std::string buildPresetListJson(const std::vector<lamp::live::PresetTitle>& titles) {
+  // Pointers to the texts, not copies: the document is gone before the titles are.
+  DynamicJsonDocument document(JSON_OBJECT_SIZE(1) + JSON_ARRAY_SIZE(titles.size()) +
+                               titles.size() * JSON_OBJECT_SIZE(3));
   JsonArray items = document.createNestedArray("items");
-  for (const lamp::live::PresetModel& preset : presets) {
+  for (const lamp::live::PresetTitle& title : titles) {
     JsonObject item = items.createNestedObject();
-    item["id"] = preset.id;
-    item["name"] = preset.name;
-    item["updatedAt"] = preset.updatedAt;
+    item["id"] = title.id.c_str();
+    item["name"] = title.name.c_str();
+    item["updatedAt"] = title.updatedAt.c_str();
   }
 
   std::string json;
@@ -117,7 +118,7 @@ PresetApiResponse handleListPresetsRequest(const lamp::live::PresetRepository& r
     return makeErrorResponse(503, "storage unavailable");
   }
 
-  return makeJsonResponse(200, buildPresetListJson(repository.list()));
+  return makeJsonResponse(200, buildPresetListJson(repository.titles()));
 }
 
 PresetApiResponse handleGetPresetRequest(const lamp::live::PresetRepository& repository,
