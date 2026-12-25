@@ -30,6 +30,12 @@ class EmulatedLeds {
   void setBrightness(uint8_t) {}
 
   void show() {
+#if EMULATOR_FREEZES
+    // The third firmware that an update has to survive: it stops at the very first picture.
+    while (true) {
+      delay(1000);
+    }
+#endif
     delayMicroseconds(count_ * kPixelUs);
   }
 

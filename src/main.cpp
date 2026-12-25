@@ -582,18 +582,30 @@ void connectWebServer() {
                                   &g_liveProgramService);
 }
 
+// From here on a lamp that freezes restarts.
+void watchLoop() {
+  esp_task_wdt_init(lamp::config::kLoopWatchdogSeconds, true);
+  enableLoopWDT();
+}
+
 }  // namespace
 
 void setup() {
+  // A new firmware is watched from its first step: one that freezes while starting has to
+  // give way to the previous one, and only a restart makes it do so.
+  const bool onProbation = lamp::update::isRunningImageOnProbation();
+  if (onProbation) {
+    watchLoop();
+  }
   startLog();
   loadSettings();
   g_clock.setTimezone(g_settings.clock.timezone);
   startPicture();
   initializeFileSystem();
-  // Formatting the file system on the very first start takes long: watch only from here on.
-  esp_task_wdt_init(lamp::config::kLoopWatchdogSeconds, true);
-  enableLoopWDT();
-  g_bootHealth = lamp::update::BootHealth(lamp::update::isRunningImageOnProbation());
+  if (!onProbation) {
+    watchLoop();  // Not earlier: the very first start formats the file system, which takes long.
+  }
+  g_bootHealth = lamp::update::BootHealth(onProbation);
   connectWebServer();
   refreshSensorState();
   g_wifi.configure(g_settings.network, millis());
