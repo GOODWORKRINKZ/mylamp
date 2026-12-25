@@ -1,31 +1,11 @@
 #include "web/TimeSettingsJson.h"
 
 #include "AppConfig.h"
+#include "web/JsonText.h"
 
 namespace lamp::web {
 
 namespace {
-
-std::string escapeJson(const std::string& input) {
-  std::string output;
-  output.reserve(input.size());
-
-  for (char ch : input) {
-    switch (ch) {
-      case '\\':
-        output += "\\\\";
-        break;
-      case '"':
-        output += "\\\"";
-        break;
-      default:
-        output += ch;
-        break;
-    }
-  }
-
-  return output;
-}
 
 bool isSupportedTimezone(const std::string& value) {
   static constexpr const char* kSupportedTimezones[] = {

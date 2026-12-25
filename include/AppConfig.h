@@ -46,6 +46,14 @@ static constexpr uint32_t kTimeRefreshIntervalMs = 1000;
 static constexpr uint32_t kSensorRefreshIntervalMs = 5000;
 static constexpr uint8_t kSensorStaleReadLimit = 12;
 
+// The loop task is restarted together with the lamp when it gives no sign of life for this
+// long. The slowest honest step is opening an HTTPS connection with a redirect on a bad link:
+// name lookup, connection, handshake and answer, all twice, take up to 90 s.
+static constexpr uint32_t kLoopWatchdogSeconds = 120;
+// Checking a chain of certificates goes deep; the default of 8 KB leaves too little.
+static constexpr uint32_t kLoopStackBytes = 12 * 1024;
+static constexpr uint32_t kProgressFrameIntervalMs = 250;
+
 // Live DSL safety limits: maximum syntactic nesting (parentheses / function calls)
 // inside one expression. Keeps the recursive-descent parser within the loop task stack.
 static constexpr int16_t kMaxExpressionDepth = 32;

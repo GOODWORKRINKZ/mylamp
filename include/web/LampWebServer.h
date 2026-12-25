@@ -13,6 +13,7 @@
 #include "live/runtime/PlaylistScheduler.h"
 #include "settings/AppSettings.h"
 #include "update/FirmwareReleaseInfo.h"
+#include "update/IFirmwareUpload.h"
 #include "web/EmbeddedAsset.h"
 #include "web/LiveApi.h"
 #include "web/NetworkSettingsJson.h"
@@ -48,6 +49,9 @@ class LampWebServer {
                            live::runtime::PlaylistScheduler* scheduler,
                            live::runtime::LiveProgramService* runtimeService);
   void setUpdateCallbacks(UpdateChecker checker, UpdateInstaller installer);
+  // `upload` takes the firmware files sent by a browser; `onInstalled` is called when one of
+  // them is ready to be started.
+  void setFirmwareUpload(update::IFirmwareUpload* upload, std::function<void()> onInstalled);
   void setTimeStatusCallback(TimeStatusGetter getter);
   void setFrameProvider(FrameProvider provider);
 
@@ -72,6 +76,9 @@ class LampWebServer {
   void handleCurrentUpdate();
   void handleCheckUpdates();
   void handleInstallUpdate();
+  void receiveFirmwareFile();
+  void beginFirmwareFile();
+  void handleFirmwareUploaded();
   void handleLiveValidate();
   void handleLiveRun();
   void handleListPresets();
@@ -87,6 +94,10 @@ class LampWebServer {
   SettingsSaver saveSettings_;
   UpdateChecker checkUpdates_;
   UpdateInstaller installUpdate_;
+  update::IFirmwareUpload* firmwareUpload_ = nullptr;
+  std::function<void()> onFirmwareInstalled_;
+  bool firmwareInstalled_ = false;
+  std::string firmwareUploadError_;
   TimeStatusGetter timeStatusGetter_;
   FrameProvider frameProvider_;
   std::vector<uint8_t> frameScratch_;

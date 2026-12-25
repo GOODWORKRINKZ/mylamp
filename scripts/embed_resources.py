@@ -1,4 +1,5 @@
 import gzip
+import hashlib
 import json
 import os
 import subprocess
@@ -48,6 +49,11 @@ def to_header_array(binary_content):
     return ", ".join(f"0x{byte:02x}" for byte in binary_content)
 
 
+def content_tag(binary_content):
+    """ETag of a page: changes together with its content, so a browser never shows a stale one."""
+    return hashlib.sha256(binary_content).hexdigest()[:16]
+
+
 def transform_resource_content(resource_path, binary_content, placeholders):
     if resource_path.suffix not in {".html", ".js", ".css", ".svg"}:
         return binary_content
@@ -85,7 +91,8 @@ def write_header(output_file, dist_dir, placeholders, demo_presets=()):
             binary_content = transform_resource_content(resource_path, binary_content, placeholders)
 
             header.write(f"const uint8_t {variable_name}[] PROGMEM = {{{to_header_array(binary_content)}}};\n")
-            header.write(f"const size_t {variable_name}_len = {len(binary_content)};\n\n")
+            header.write(f"const size_t {variable_name}_len = {len(binary_content)};\n")
+            header.write(f'const char {variable_name}_tag[] = "\\"{content_tag(binary_content)}\\"";\n\n')
 
         # Factory presets seeded into LittleFS on first boot (see seedFactoryPresets in main.cpp).
         header.write("struct EmbeddedDemoPreset {\n  const char* id;\n  const char* name;\n  const char* source;\n};\n\n")

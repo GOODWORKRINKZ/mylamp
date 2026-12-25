@@ -10,11 +10,45 @@ namespace lamp::update {
 
 namespace {
 
-constexpr size_t kReleaseParserCapacity = 24 * 1024;
+// Only the filtered fields are kept: five releases with six files each take about 10 KB.
+constexpr size_t kReleaseDocumentCapacity = 16 * 1024;
+constexpr size_t kFilterCapacity = 768;
+
+class TextReader final : public IByteReader {
+ public:
+  explicit TextReader(const char* text) : position_(text) {}
+
+  int read() override {
+    return *position_ == '\0' ? -1 : static_cast<unsigned char>(*position_++);
+  }
+
+  size_t readBytes(char* buffer, size_t length) override {
+    size_t count = 0;
+    while (count < length && *position_ != '\0') {
+      buffer[count++] = *position_++;
+    }
+    return count;
+  }
+
+ private:
+  const char* position_;
+};
 
 std::string readString(JsonVariantConst value) {
   const char* text = value.is<const char*>() ? value.as<const char*>() : nullptr;
   return text == nullptr ? std::string() : std::string(text);
+}
+
+// GitHub answers with ~6 KB per release (authors, download counters, notes); the lamp needs
+// four fields of a release and two of a file.
+template <typename TRelease>
+void keepWantedFields(TRelease release) {
+  release["tag_name"] = true;
+  release["draft"] = true;
+  release["prerelease"] = true;
+  release["published_at"] = true;
+  release["assets"][0]["name"] = true;
+  release["assets"][0]["browser_download_url"] = true;
 }
 
 bool isReleaseEligible(JsonObjectConst release, bool stableChannel) {
@@ -32,40 +66,15 @@ bool isReleaseEligible(JsonObjectConst release, bool stableChannel) {
   return isPrerelease && tagName.rfind("dev-", 0) == 0;
 }
 
-std::string stableAssetName(const std::string& hardwareType, const std::string& version) {
-  return "mylamp-" + hardwareType + "-" + version + "-release.bin";
-}
-
-std::string devAssetPrefix(const std::string& hardwareType) {
-  return "mylamp-" + hardwareType + "-dev-";
-}
-
-bool isMatchingAsset(const std::string& assetName, const std::string& version,
-                     const std::string& hardwareType, bool stableChannel) {
-  if (stableChannel) {
-    return assetName == stableAssetName(hardwareType, version);
-  }
-
-  const std::string prefix = devAssetPrefix(hardwareType);
-  return assetName.rfind(prefix, 0) == 0 &&
-         assetName.size() >= 4 &&
-         assetName.substr(assetName.size() - 4) == ".bin";
-}
-
-FirmwareReleaseInfo parseReleaseInfo(JsonObjectConst release, const std::string& channel) {
-  FirmwareReleaseInfo info;
-  info.channel = channel;
-  info.version = readString(release["tag_name"]);
-  info.publishedAt = readString(release["published_at"]);
-  return info;
+// The application image alone. "-full.bin" and "-update.bin" of the same release start at
+// other flash offsets and must never be written into an OTA slot.
+std::string applicationAssetName(const std::string& hardwareType, const std::string& version,
+                                 bool stableChannel) {
+  return "mylamp-" + hardwareType + "-" + version + (stableChannel ? "-release.bin" : ".bin");
 }
 
 bool isStableChannel(const std::string& channel) {
   return channel != "dev";
-}
-
-std::string normalizeDevVersion(const std::string& version) {
-  return version.rfind("dev-", 0) == 0 ? version.substr(4) : version;
 }
 
 bool tryParseSemverCore(const std::string& value, int& major, int& minor, int& patch) {
@@ -116,102 +125,168 @@ bool isNewerStableVersion(const std::string& currentVersion, const std::string& 
          std::tie(currentMajor, currentMinor, currentPatch);
 }
 
-bool selectAsset(JsonObjectConst release, FirmwareReleaseInfo& info, const std::string& hardwareType,
-                 bool stableChannel) {
-  const JsonArrayConst assets = release["assets"].as<JsonArrayConst>();
-  if (assets.isNull()) {
-    info.error = "missing-hardware-asset";
-    return false;
+// "[dev-]<branch>-<sha>[-YYYYMMDD-HHMMSS]": what was built and, when it was built by CI, when.
+struct DevVersion {
+  std::string source;
+  std::string builtAt;
+};
+
+DevVersion splitDevVersion(const std::string& version) {
+  static constexpr char kStampShape[] = "-########-######";
+  constexpr size_t kStampLength = sizeof(kStampShape) - 1U;
+
+  DevVersion parts;
+  parts.source = version.rfind("dev-", 0) == 0 ? version.substr(4) : version;
+  if (parts.source.size() <= kStampLength) {
+    return parts;
   }
 
-  for (JsonObjectConst asset : assets) {
-    const std::string assetName = readString(asset["name"]);
-    if (!isMatchingAsset(assetName, info.version, hardwareType, stableChannel)) {
-      continue;
-    }
-
-    info.assetName = assetName;
-    info.assetUrl = readString(asset["browser_download_url"]);
-    break;
-  }
-
-  if (info.assetUrl.empty()) {
-    info.error = "missing-hardware-asset";
-    return false;
-  }
-
-  const std::string checksumAssetName = info.assetName + ".sha256";
-  for (JsonObjectConst asset : assets) {
-    if (readString(asset["name"]) == checksumAssetName) {
-      info.checksumUrl = readString(asset["browser_download_url"]);
-      break;
+  const size_t start = parts.source.size() - kStampLength;
+  for (size_t index = 0; index < kStampLength; ++index) {
+    const char actual = parts.source[start + index];
+    const bool fits = kStampShape[index] == '#' ? (actual >= '0' && actual <= '9')
+                                                : actual == kStampShape[index];
+    if (!fits) {
+      return parts;
     }
   }
 
-  return true;
+  parts.builtAt = parts.source.substr(start + 1U);
+  parts.source.erase(start);
+  return parts;
 }
 
-bool processCandidateRelease(JsonObjectConst release, const std::string& currentVersion,
-                             const std::string& channel, const std::string& hardwareType,
-                             FirmwareReleaseInfo& info) {
-  const bool stableChannel = isStableChannel(channel);
-  if (!isReleaseEligible(release, stableChannel)) {
+bool isNewerDevVersion(const std::string& currentVersion, const std::string& candidateVersion) {
+  const DevVersion current = splitDevVersion(currentVersion);
+  const DevVersion candidate = splitDevVersion(candidateVersion);
+  if (candidate.source == current.source) {
     return false;
   }
 
-  FirmwareReleaseInfo candidate = parseReleaseInfo(release, channel);
-  if (candidate.version.empty()) {
-    return false;
-  }
-
-  if (stableChannel) {
-    if (!isNewerStableVersion(currentVersion, candidate.version)) {
-      return false;
-    }
-  } else if (normalizeDevVersion(candidate.version) == normalizeDevVersion(currentVersion)) {
-    return false;
-  }
-
-  if (!selectAsset(release, candidate, hardwareType, stableChannel)) {
-    info = candidate;
+  // Without a build time on both sides there is nothing to compare: a stable or a locally built
+  // image on the dev channel is offered the newest dev build.
+  if (candidate.builtAt.empty() || current.builtAt.empty()) {
     return true;
   }
+  return candidate.builtAt > current.builtAt;
+}
 
-  candidate.available = true;
-  info = candidate;
-  return true;
+FirmwareReleaseInfo describeRelease(JsonObjectConst release, const std::string& channel,
+                                    const std::string& hardwareType) {
+  FirmwareReleaseInfo info;
+  info.channel = channel;
+  info.version = readString(release["tag_name"]);
+  info.publishedAt = readString(release["published_at"]);
+
+  const std::string wanted =
+      applicationAssetName(hardwareType, info.version, isStableChannel(channel));
+  for (JsonObjectConst asset : release["assets"].as<JsonArrayConst>()) {
+    const std::string name = readString(asset["name"]);
+    if (name == wanted) {
+      info.assetName = name;
+      info.assetUrl = readString(asset["browser_download_url"]);
+    } else if (name == wanted + ".sha256") {
+      info.checksumUrl = readString(asset["browser_download_url"]);
+    }
+  }
+
+  info.available = !info.assetUrl.empty();
+  if (!info.available) {
+    info.error = "missing-hardware-asset";
+  }
+  return info;
+}
+
+bool isNewerThanCurrent(const std::string& currentVersion, const std::string& candidateVersion,
+                        bool stableChannel) {
+  return stableChannel ? isNewerStableVersion(currentVersion, candidateVersion)
+                       : isNewerDevVersion(currentVersion, candidateVersion);
+}
+
+// An installable build beats one without a file for this hardware; between equals the later
+// publication wins (ISO 8601 stamps compare as text), and GitHub's own order settles a tie.
+bool isBetter(const FirmwareReleaseInfo& candidate, const FirmwareReleaseInfo& best) {
+  if (best.version.empty()) {
+    return true;
+  }
+  if (candidate.available != best.available) {
+    return candidate.available;
+  }
+  return candidate.publishedAt > best.publishedAt;
+}
+
+void consider(JsonObjectConst release, const std::string& currentVersion,
+              const std::string& channel, const std::string& hardwareType,
+              FirmwareReleaseInfo& best) {
+  const bool stableChannel = isStableChannel(channel);
+  if (!isReleaseEligible(release, stableChannel) ||
+      !isNewerThanCurrent(currentVersion, readString(release["tag_name"]), stableChannel)) {
+    return;
+  }
+
+  const FirmwareReleaseInfo candidate = describeRelease(release, channel, hardwareType);
+  if (isBetter(candidate, best)) {
+    best = candidate;
+  }
+}
+
+const char* describeFailure(DeserializationError error) {
+  switch (error.code()) {
+    case DeserializationError::IncompleteInput:
+      return "release-list-incomplete";
+    case DeserializationError::NoMemory:
+      return "release-list-too-large";
+    default:
+      return "invalid-payload";
+  }
 }
 
 }  // namespace
+
+FirmwareReleaseInfo GitHubReleaseParser::parse(IByteReader& payload,
+                                               const std::string& currentVersion,
+                                               const std::string& channel,
+                                               const std::string& hardwareType) const {
+  FirmwareReleaseInfo best;
+  best.channel = channel;
+
+  const bool expectsList = !isStableChannel(channel);
+  StaticJsonDocument<kFilterCapacity> filter;
+  if (expectsList) {
+    keepWantedFields(filter[0]);
+  } else {
+    keepWantedFields(filter.to<JsonObject>());
+  }
+
+  DynamicJsonDocument document(kReleaseDocumentCapacity);
+  const DeserializationError error =
+      deserializeJson(document, payload, DeserializationOption::Filter(filter));
+  if (error) {
+    best.error = describeFailure(error);
+    return best;
+  }
+
+  if (expectsList ? !document.is<JsonArray>() : !document.is<JsonObject>()) {
+    best.error = "invalid-payload";
+    return best;
+  }
+
+  if (expectsList) {
+    for (JsonObjectConst release : document.as<JsonArrayConst>()) {
+      consider(release, currentVersion, channel, hardwareType, best);
+    }
+  } else {
+    consider(document.as<JsonObjectConst>(), currentVersion, channel, hardwareType, best);
+  }
+  return best;
+}
 
 FirmwareReleaseInfo GitHubReleaseParser::parse(const char* payload,
                                                const std::string& currentVersion,
                                                const std::string& channel,
                                                const std::string& hardwareType) const {
-  DynamicJsonDocument document(kReleaseParserCapacity);
-  FirmwareReleaseInfo info;
-  info.channel = channel;
-
-  if (payload == nullptr || deserializeJson(document, payload) != DeserializationError::Ok) {
-    info.error = "invalid-payload";
-    return info;
-  }
-
-  if (document.is<JsonArray>()) {
-    for (JsonObjectConst release : document.as<JsonArray>()) {
-      if (processCandidateRelease(release, currentVersion, channel, hardwareType, info)) {
-        return info;
-      }
-    }
-    return info;
-  }
-
-  if (document.is<JsonObject>()) {
-    processCandidateRelease(document.as<JsonObject>(), currentVersion, channel, hardwareType, info);
-    return info;
-  }
-
-  info.error = "invalid-payload";
-  return info;
+  TextReader reader(payload == nullptr ? "" : payload);
+  return parse(reader, currentVersion, channel, hardwareType);
 }
+
 }  // namespace lamp::update

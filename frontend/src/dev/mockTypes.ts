@@ -24,6 +24,12 @@ export type StatusPayload = {
   autoplayEnabled: boolean;
   activePlaylistId: string;
   liveErrorSummary: string;
+  uptimeSeconds: number;
+  resetReason: string;
+  freeHeapBytes: number;
+  minFreeHeapBytes: number;
+  largestFreeBlockBytes: number;
+  wifiRssiDbm: number | null;
   fps?: number;
   loopUs?: number;
   avgFrameTimeUs?: number;
@@ -58,26 +64,6 @@ export type UpdateCurrentPayload = {
   updateState: UpdateState;
   availableVersion: string;
   updateError: string;
-};
-
-export type UpdateSettingsPayload = {
-  channel: "stable" | "dev";
-};
-
-export type UpdateCheckPayload = {
-  hasUpdate: boolean;
-  channel: string;
-  version: string;
-  assetName: string;
-  downloadUrl: string;
-  checksumUrl: string;
-  error: string;
-};
-
-export type UpdateInstallPayload = {
-  success: boolean;
-  rebooting?: boolean;
-  error?: string;
 };
 
 export type NetworkSettingsPayload = {
@@ -121,13 +107,4 @@ export type ScenarioDefinition = {
   id: ScenarioId;
   label: string;
   description: string;
-};
-
-export type MockState = {
-  status: StatusPayload;
-  networkSettings: NetworkSettingsPayload;
-  timeSettings: TimeSettingsPayload;
-  display?: DisplaySettingsPayload;
-  presets: PresetPayload[];
-  playlists: PlaylistPayload[];
 };

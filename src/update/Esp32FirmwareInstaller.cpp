@@ -1,52 +1,39 @@
 #include "update/Esp32FirmwareInstaller.h"
 
-#include <HTTPClient.h>
-#include <Update.h>
-#include <WiFi.h>
-#include <WiFiClientSecure.h>
-#include <mbedtls/sha256.h>
+#include <memory>
 
 #include "update/ChecksumFileParser.h"
+#include "update/SecureDownload.h"
 
 namespace lamp::update {
 
-extern const uint8_t rootca_crt_bundle_start[] asm("_binary_x509_crt_bundle_start");
-
 namespace {
 
-bool fetchTextWithTls(const std::string& url, std::string& payload, std::string& error) {
-  WiFiClientSecure client;
-  client.setCACertBundle(rootca_crt_bundle_start);
+constexpr const char* kAnyContent = "application/octet-stream";
+// "<64 hex digits>  <file name>" and then some.
+constexpr size_t kMaxChecksumFileLength = 512;
+constexpr size_t kTransferBufferLength = 4096;
 
-  HTTPClient http;
-  if (!http.begin(client, url.c_str())) {
-    error = "http-begin-failed";
+bool fetchChecksum(const FirmwareReleaseInfo& release, std::string& sha256, std::string& error) {
+  const std::unique_ptr<SecureDownload> download(new SecureDownload());
+  if (!download->open(release.checksumUrl, kAnyContent, error)) {
     return false;
   }
 
-  const int httpCode = http.GET();
-  if (httpCode != HTTP_CODE_OK) {
-    error = "http-" + std::to_string(httpCode);
-    http.end();
+  std::string payload(kMaxChecksumFileLength, '\0');
+  payload.resize(download->readBytes(&payload[0], payload.size()));
+  if (!download->error().empty()) {
+    error = download->error();
     return false;
   }
 
-  payload = http.getString().c_str();
-  http.end();
+  const ParsedChecksumFile parsed = parseChecksumFile(payload, release.assetName);
+  if (!parsed.valid) {
+    error = parsed.error;
+    return false;
+  }
+  sha256 = parsed.sha256;
   return true;
-}
-
-std::string toHexDigest(const unsigned char* digest, size_t length) {
-  static constexpr char kHex[] = "0123456789abcdef";
-  std::string encoded;
-  encoded.reserve(length * 2);
-
-  for (size_t index = 0; index < length; ++index) {
-    encoded.push_back(kHex[(digest[index] >> 4) & 0x0F]);
-    encoded.push_back(kHex[digest[index] & 0x0F]);
-  }
-
-  return encoded;
 }
 
 }  // namespace
@@ -64,108 +51,34 @@ bool Esp32FirmwareInstaller::install(const FirmwareReleaseInfo& release, std::st
     return false;
   }
 
-  if (WiFi.status() != WL_CONNECTED) {
-    error = "wifi-disconnected";
+  std::string sha256;
+  if (!fetchChecksum(release, sha256, error)) {
     return false;
   }
 
-  std::string checksumPayload;
-  if (!fetchTextWithTls(release.checksumUrl, checksumPayload, error)) {
+  const std::unique_ptr<SecureDownload> download(new SecureDownload());
+  if (!download->open(release.assetUrl, kAnyContent, error) ||
+      !writer_.begin(download->contentLength(), error)) {
     return false;
   }
 
-  const ParsedChecksumFile parsedChecksum = parseChecksumFile(checksumPayload, release.assetName);
-  if (!parsedChecksum.valid) {
-    error = parsedChecksum.error;
-    return false;
-  }
-
-  WiFiClientSecure client;
-  client.setCACertBundle(rootca_crt_bundle_start);
-
-  HTTPClient http;
-  if (!http.begin(client, release.assetUrl.c_str())) {
-    error = "http-begin-failed";
-    return false;
-  }
-
-  const int httpCode = http.GET();
-  if (httpCode != HTTP_CODE_OK) {
-    error = "http-" + std::to_string(httpCode);
-    http.end();
-    return false;
-  }
-
-  mbedtls_sha256_context sha256Context;
-  mbedtls_sha256_init(&sha256Context);
-  mbedtls_sha256_starts_ret(&sha256Context, 0);
-
-  const int contentLength = http.getSize();
-  if (!Update.begin(contentLength > 0 ? static_cast<size_t>(contentLength) : UPDATE_SIZE_UNKNOWN)) {
-    error = "ota-begin-failed";
-    mbedtls_sha256_free(&sha256Context);
-    http.end();
-    return false;
-  }
-
-  WiFiClient* stream = http.getStreamPtr();
-  uint8_t buffer[1024];
-  size_t written = 0;
-  while (http.connected() && (contentLength < 0 || written < static_cast<size_t>(contentLength))) {
-    const size_t available = stream->available();
-    if (available == 0) {
-      delay(1);
-      continue;
-    }
-
-    const int read = stream->readBytes(buffer, available > sizeof(buffer) ? sizeof(buffer) : available);
-    if (read <= 0) {
+  const std::unique_ptr<uint8_t[]> buffer(new uint8_t[kTransferBufferLength]);
+  while (true) {
+    const int count = download->readSome(buffer.get(), kTransferBufferLength);
+    if (count == 0) {
       break;
     }
-
-    mbedtls_sha256_update_ret(&sha256Context, buffer, static_cast<size_t>(read));
-    if (Update.write(buffer, static_cast<size_t>(read)) != static_cast<size_t>(read)) {
-      error = "ota-write-failed";
-      Update.abort();
-      mbedtls_sha256_free(&sha256Context);
-      http.end();
+    if (count < 0) {
+      error = download->error();
+      writer_.abort();
       return false;
     }
-    written += static_cast<size_t>(read);
+    if (!writer_.write(buffer.get(), static_cast<size_t>(count), error)) {
+      return false;
+    }
   }
 
-  unsigned char digest[32];
-  mbedtls_sha256_finish_ret(&sha256Context, digest);
-  mbedtls_sha256_free(&sha256Context);
-
-  if (contentLength > 0 && written != static_cast<size_t>(contentLength)) {
-    error = "ota-write-incomplete";
-    Update.abort();
-    http.end();
-    return false;
-  }
-
-  if (toHexDigest(digest, sizeof(digest)) != parsedChecksum.sha256) {
-    error = "checksum-mismatch";
-    Update.abort();
-    http.end();
-    return false;
-  }
-
-  if (!Update.end()) {
-    error = "ota-end-failed";
-    http.end();
-    return false;
-  }
-
-  if (!Update.isFinished()) {
-    error = "ota-not-finished";
-    http.end();
-    return false;
-  }
-
-  http.end();
-  return true;
+  return writer_.finish(sha256, error);
 }
 
 }  // namespace lamp::update

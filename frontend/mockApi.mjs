@@ -1,5 +1,14 @@
 const scenarioHeader = "x-dev-scenario";
 
+const runningVersion = "main-5e4a19a";
+const newDevVersion = "dev-main-a1b2c3d-20261225-101500";
+// The version inside a file from the computer is not known until the lamp runs it.
+const uploadedVersion = "main-0f0f0f0";
+
+const uptimeAtFirstMs = 5 * 60 * 60 * 1000;
+// A restarting lamp leaves this many requests without an answer.
+const silentRequestsOnRestart = 2;
+
 const defaultScenarioId = "happy-path";
 const validScenarios = new Set([
   "happy-path",
@@ -124,7 +133,7 @@ function createMockState(scenarioId) {
   ];
   const playlists = [makePlaylist()];
   const common = {
-    version: "0.1.0-dev",
+    version: runningVersion,
     channel: "dev",
     board: "esp32-c3-supermini",
     networkMode: "ap",
@@ -179,7 +188,7 @@ function createMockState(scenarioId) {
         update: createUpdateSnapshot(common, {
           updateChannel: "dev",
           updateState: "available",
-          availableVersion: "feature-bootstrap-lamp-foundation-a1b2c3d",
+          availableVersion: newDevVersion,
         }),
       };
     case "offline-ish":
@@ -203,7 +212,7 @@ function createMockState(scenarioId) {
         update: createUpdateSnapshot(common, {
           updateChannel: "dev",
           updateState: "error",
-          updateError: "GitHub Releases недоступен",
+          updateError: "connection-failed",
         }),
       };
     case "sensor-missing":
@@ -250,7 +259,7 @@ function createMockState(scenarioId) {
         update: createUpdateSnapshot(common, {
           updateChannel: "dev",
           updateState: "available",
-          availableVersion: "feature-bootstrap-lamp-foundation-a1b2c3d",
+          availableVersion: newDevVersion,
         }),
       };
     case "happy-path":
@@ -280,23 +289,35 @@ function createMockState(scenarioId) {
   }
 }
 
-function withDisplayDefaults(state) {
-  if (!state.display) {
-    state.display = { brightness: 32, maxBrightness: 96 };
-  }
-  if (state.status && state.status.fps === undefined) {
-    state.status.fps = 58;
-    state.status.loopUs = 16400;
-    state.status.avgFrameTimeUs = 16400;
-    state.status.minFrameTimeUs = 15900;
-    state.status.maxFrameTimeUs = 17800;
-  }
+function withDeviceDefaults(state) {
+  state.display = { brightness: 32, maxBrightness: 96 };
+  state.startedAt = Date.now() - uptimeAtFirstMs;
+  state.silentRequests = 0;
+  Object.assign(state.status, {
+    resetReason: "power-on",
+    freeHeapBytes: 143360,
+    minFreeHeapBytes: 98304,
+    largestFreeBlockBytes: 110592,
+    wifiRssiDbm: state.networkSettings.mode === "client" ? -67 : null,
+    fps: 58,
+    loopUs: 16400,
+    avgFrameTimeUs: 16400,
+    minFrameTimeUs: 15900,
+    maxFrameTimeUs: 17800,
+  });
   return state;
+}
+
+function restartWith(state, version) {
+  Object.assign(state.status, { version, resetReason: "software" });
+  state.update = createUpdateSnapshot(state.status, { updateChannel: state.update.updateChannel });
+  state.startedAt = Date.now();
+  state.silentRequests = silentRequestsOnRestart;
 }
 
 function getState(scenarioId) {
   if (!scenarioState.has(scenarioId)) {
-    scenarioState.set(scenarioId, withDisplayDefaults(createMockState(scenarioId)));
+    scenarioState.set(scenarioId, withDeviceDefaults(createMockState(scenarioId)));
   }
   return scenarioState.get(scenarioId);
 }
@@ -344,7 +365,7 @@ export function buildMockFrame(nowMs = Date.now()) {
 }
 
 function resetState(scenarioId) {
-  const seeded = withDisplayDefaults(createMockState(scenarioId));
+  const seeded = withDeviceDefaults(createMockState(scenarioId));
   scenarioState.set(scenarioId, seeded);
   return seeded;
 }
@@ -443,6 +464,12 @@ export async function handleApi(req, res) {
     return true;
   }
 
+  if (pathname.startsWith("/api/") && state.silentRequests > 0) {
+    state.silentRequests -= 1;
+    sendJson(res, 503, { error: "restarting" });
+    return true;
+  }
+
   if (pathname === "/api/frame" && method === "GET") {
     res.statusCode = 200;
     res.setHeader("Content-Type", "application/octet-stream");
@@ -469,7 +496,8 @@ export async function handleApi(req, res) {
   }
 
   if (pathname === "/api/status" && method === "GET") {
-    sendJson(res, 200, state.status);
+    const uptimeSeconds = Math.floor((Date.now() - state.startedAt) / 1000);
+    sendJson(res, 200, { ...state.status, uptimeSeconds });
     return true;
   }
 
@@ -495,6 +523,7 @@ export async function handleApi(req, res) {
     state.networkSettings.clientSsid = payload.clientSsid || "";
     state.networkSettings.clientPassword = payload.clientPassword || "";
     state.status.networkMode = mode;
+    state.status.wifiRssiDbm = mode === "client" ? -67 : null;
     state.status.networkStatus = mode === "client"
       ? `WiFi: ${state.networkSettings.clientSsid || "configured"}`
       : `AP: ${state.networkSettings.accessPointName}`;
@@ -528,20 +557,6 @@ export async function handleApi(req, res) {
   }
 
   if (pathname === "/api/update/current" && method === "GET") {
-    if (state.update.rebootPollsRemaining && state.update.rebootPollsRemaining > 0) {
-      state.update.rebootPollsRemaining -= 1;
-      sendJson(res, 503, { error: "device rebooting" });
-      return true;
-    }
-
-    if (state.update.pendingVersion) {
-      state.update.version = state.update.pendingVersion;
-      state.update.availableVersion = "";
-      state.update.updateState = "up-to-date";
-      state.update.updateError = "";
-      state.update.pendingVersion = "";
-    }
-
     sendJson(res, 200, state.update);
     return true;
   }
@@ -566,63 +581,56 @@ export async function handleApi(req, res) {
 
   if (pathname === "/api/update/check" && method === "POST") {
     const payload = parseRequestBody(await readBody(req));
-    const channelOverride = payload && (payload.channel === "stable" || payload.channel === "dev") ? payload.channel : "";
-    const effectiveChannel = channelOverride || state.update.updateChannel;
+    const channel = payload.channel === "stable" || payload.channel === "dev" ? payload.channel : state.update.updateChannel;
+    const error = scenarioId === "offline-ish" ? "connection-failed" : "";
+    const version = channel === "dev" && !error ? newDevVersion : "";
+    const assetName = version ? `mylamp-${state.update.hardwareType}-${version}.bin` : "";
+    const assetUrl = version ? `https://example.invalid/${version}/${assetName}` : "";
 
-    state.update.updateChannel = effectiveChannel;
-
-    if (scenarioId === "offline-ish") {
-      state.update.updateState = "error";
-      state.update.availableVersion = "";
-      state.update.updateError = "GitHub Releases недоступен";
-      sendJson(res, 200, {
-        hasUpdate: false,
-        channel: effectiveChannel,
-        version: "",
-        assetName: "",
-        downloadUrl: "",
-        checksumUrl: "",
-        error: state.update.updateError,
-      });
-      return true;
-    }
-
-    const version = effectiveChannel === "stable" ? "v0.1.0" : "feature-bootstrap-lamp-foundation-a1b2c3d";
-    const hasUpdate = scenarioId === "dsl-error" || effectiveChannel === "dev";
-
-    state.update.updateState = hasUpdate ? "available" : "up-to-date";
-    state.update.availableVersion = hasUpdate ? version : "";
-    state.update.updateError = "";
-
+    state.update.updateState = error ? "error" : version ? "available" : "up-to-date";
+    state.update.availableVersion = version;
+    state.update.updateError = error;
     sendJson(res, 200, {
-      hasUpdate,
-      channel: effectiveChannel,
-      version: hasUpdate ? version : "",
-      assetName: hasUpdate ? `mylamp-c3-cylinder32x16-${effectiveChannel === "stable" ? "v0.1.0-release" : `dev-${version}`}.bin` : "",
-      downloadUrl: hasUpdate ? `https://example.invalid/${effectiveChannel}/${version}.bin` : "",
-      checksumUrl: hasUpdate ? `https://example.invalid/${effectiveChannel}/${version}.sha256` : "",
-      error: "",
+      hasUpdate: Boolean(version),
+      channel,
+      version,
+      assetName,
+      downloadUrl: assetUrl,
+      checksumUrl: assetUrl && `${assetUrl}.sha256`,
+      error,
     });
     return true;
   }
 
   if (pathname === "/api/update/install" && method === "POST") {
-    if (!state.update.availableVersion) {
-      sendJson(res, 400, { success: false, error: "no update available" });
-      return true;
-    }
-
-    if (scenarioId === "ota-error") {
+    const version = state.update.availableVersion;
+    const error = !version ? "no-available-release" : scenarioId === "ota-error" ? "checksum-mismatch" : "";
+    if (error) {
       state.update.updateState = "error";
-      state.update.updateError = "checksum mismatch";
-      sendJson(res, 400, { success: false, error: "checksum mismatch" });
+      state.update.updateError = error;
+      sendJson(res, 400, { success: false, error });
       return true;
     }
 
-    state.update.updateState = "completed";
-    state.update.updateError = "";
-    state.update.pendingVersion = state.update.availableVersion;
-    state.update.rebootPollsRemaining = 2;
+    // GitHub calls the build "dev-main-…", the lamp calls itself "main-…".
+    restartWith(state, version.replace(/^dev-/, ""));
+    sendJson(res, 200, { success: true, rebooting: true });
+    return true;
+  }
+
+  if (pathname === "/api/update/upload" && method === "POST") {
+    // Like the lamp, answer only when the whole file has gone through.
+    await readBody(req);
+    if (!req.headers["x-firmware-size"]) {
+      sendJson(res, 403, { success: false, error: "upload-forbidden" });
+      return true;
+    }
+    if (scenarioId === "ota-error") {
+      sendJson(res, 400, { success: false, error: "firmware-other-hardware" });
+      return true;
+    }
+
+    restartWith(state, uploadedVersion);
     sendJson(res, 200, { success: true, rebooting: true });
     return true;
   }
