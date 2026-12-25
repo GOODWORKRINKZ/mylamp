@@ -36,10 +36,9 @@
 #include "storage/ContentPaths.h"
 #include "storage/LittleFsFileStore.h"
 #include "storage/StorageBootstrap.h"
-#include "time/ArduinoNtpTimeSource.h"
-#include "time/ITimeSource.h"
-#include "time/TimePlanner.h"
-#include "time/TimeRuntimeService.h"
+#include "time/HttpTimeSource.h"
+#include "time/LampClock.h"
+#include "time/SystemClock.h"
 #include "update/ArduinoGitHubReleaseSource.h"
 #include "update/BootHealth.h"
 #include "update/Esp32FirmwareInstaller.h"
@@ -86,11 +85,9 @@ lamp::live::PlaylistRepository g_playlistRepository(g_fileStore);
 lamp::network::ArduinoWiFiAdapter g_wifiAdapter;
 lamp::network::WiFiSupervisor g_wifi(g_wifiAdapter);
 lamp::network::LampAnnouncement g_announcement;
-lamp::time::ArduinoNtpTimeSource g_timeSource;
-lamp::time::TimePlanner g_timePlanner;
-lamp::time::PlannedTimeState g_timeState;
-lamp::time::TimeRuntimeService g_timeRuntimeService;
-lamp::time::RuntimeTimeState g_runtimeTimeState;
+lamp::time::HttpTimeSource g_timeSource;
+lamp::time::SystemClock g_systemClock;
+lamp::time::LampClock g_clock(g_timeSource, g_systemClock);
 lamp::sensors::ArduinoAht30SensorSource g_sensorSource;
 lamp::sensors::SensorRuntimeService g_sensorRuntimeService;
 lamp::sensors::RuntimeSensorState g_sensorState;
@@ -110,8 +107,8 @@ CRGB g_leds[lamp::config::kPixelCount];
 unsigned long g_lastHeartbeatMs = 0;
 unsigned long g_lastFpsReportMs = 0;
 unsigned long g_frameCount = 0;
+uint32_t g_fps = 0;
 unsigned long g_lastLoopUs = 0;
-unsigned long g_lastTimeRefreshMs = 0;
 unsigned long g_lastSensorRefreshMs = 0;
 unsigned long g_lastPlaylistTickMs = 0;
 unsigned long g_lastRenderMs = 0;
@@ -130,8 +127,6 @@ uint32_t g_frameTimesUs[kFrameTimeWindow] = {};
 size_t g_frameTimeIndex = 0;
 size_t g_frameTimeFilled = 0;
 
-lamp::web::StatusSnapshot buildStatusSnapshot();
-
 void renderEffectPass(unsigned long nowMs) {
   const unsigned long deltaMs = g_lastRenderMs == 0 ? 0 : nowMs - g_lastRenderMs;
   g_lastRenderMs = nowMs;
@@ -139,14 +134,12 @@ void renderEffectPass(unsigned long nowMs) {
   lamp::live::runtime::RuntimeContext runtimeContext;
   runtimeContext.nowMs = static_cast<uint32_t>(nowMs);
   runtimeContext.deltaMs = static_cast<uint32_t>(deltaMs);
+  runtimeContext.sensorAvailable = g_sensorState.available;
   runtimeContext.temperatureC = g_sensorState.temperatureC;
   runtimeContext.humidityPercent = g_sensorState.humidityPercent;
 
-  const bool liveRendered = g_liveProgramService.render(
-      runtimeContext, g_frameBuffer,
-      &g_clockOverlay,
-      g_runtimeTimeState.currentTime,
-      g_timeState.clockOverlayVisible);
+  const bool liveRendered =
+      g_liveProgramService.render(runtimeContext, g_frameBuffer, &g_clockOverlay, g_clock.text());
 
   if (liveRendered) {
     g_wasLiveActive = true;
@@ -167,9 +160,7 @@ void renderEffectPass(unsigned long nowMs) {
 void renderOverlayPass(unsigned long nowMs) {
   // Clock for live effects rendered inside Executor via z-sorting
   if (g_liveProgramService.state().active) return;
-  g_clockOverlay.render(g_runtimeTimeState.currentTime, g_frameBuffer,
-                        g_timeState.clockOverlayVisible,
-                        static_cast<uint32_t>(nowMs),
+  g_clockOverlay.render(g_clock.text(), g_frameBuffer, static_cast<uint32_t>(nowMs),
                         g_sensorState.temperatureC, g_sensorState.humidityPercent,
                         g_sensorState.available);
 }
@@ -213,6 +204,22 @@ void renderFrame(unsigned long nowMs) {
   renderEffectPass(nowMs);
   renderOverlayPass(nowMs);
   commitFrame();
+}
+
+void countFrame(unsigned long nowMs) {
+  g_frameTimesUs[g_frameTimeIndex] = static_cast<uint32_t>(g_lastLoopUs);
+  g_frameTimeIndex = (g_frameTimeIndex + 1) % kFrameTimeWindow;
+  if (g_frameTimeFilled < kFrameTimeWindow) {
+    ++g_frameTimeFilled;
+  }
+
+  ++g_frameCount;
+  const unsigned long elapsedMs = nowMs - g_lastFpsReportMs;
+  if (elapsedMs >= lamp::config::kFpsIntervalMs) {
+    g_fps = g_frameCount * 1000UL / elapsedMs;
+    g_frameCount = 0;
+    g_lastFpsReportMs = nowMs;
+  }
 }
 
 void seedFactoryPresets();
@@ -280,10 +287,11 @@ void refreshSensorState() {
   g_sensorState = g_sensorRuntimeService.refresh(g_sensorState, g_sensorSource);
 }
 
-void refreshTime() {
-  const bool online = g_wifi.state().link == lamp::network::WiFiLink::kOnline;
-  g_timeState = g_timePlanner.plan(g_settings.clock, online, g_timeSource.hasValidTime());
-  g_runtimeTimeState = g_timeRuntimeService.refresh(g_settings.clock, g_timeState, g_timeSource);
+void printClockState() {
+  Serial.print("clock: ");
+  Serial.print(lamp::time::clockCheckToString(g_clock.check()));
+  Serial.print(" ");
+  Serial.println(g_clock.text().c_str());
 }
 
 void printNetworkState() {
@@ -304,8 +312,6 @@ void applyNetworkState() {
   if (!g_wifi.state().address.empty()) {
     g_announcement.announce();
   }
-  refreshTime();
-  g_webServer.setStatusSnapshot(buildStatusSnapshot());
   printNetworkState();
 }
 
@@ -330,8 +336,6 @@ const char* describeResetReason() {
   }
 }
 
-lamp::web::TimeStatusSnapshot buildTimeStatusSnapshot();  // forward decl
-
 lamp::web::StatusSnapshot buildStatusSnapshot() {
   lamp::web::StatusSnapshot snapshot;
   snapshot.version = lamp::BuildInfo::version;
@@ -345,9 +349,8 @@ lamp::web::StatusSnapshot buildStatusSnapshot() {
                                   : std::string();
   snapshot.updateError = g_updateService.status().error;
   snapshot.network = lamp::network::buildNetworkReport(g_wifi.state(), g_settings.network);
-  snapshot.clockStatus = g_timeState.statusLine;
-  snapshot.syncStatus = buildTimeStatusSnapshot().syncStatus;
-  snapshot.currentTime = g_runtimeTimeState.currentTime;
+  snapshot.syncStatus = lamp::time::clockCheckToString(g_clock.check());
+  snapshot.currentTime = g_clock.text();
   snapshot.sensorStatus = g_sensorState.statusLine;
   snapshot.sensorAvailable = g_sensorState.available;
   snapshot.temperatureC = g_sensorState.temperatureC;
@@ -366,9 +369,7 @@ lamp::web::StatusSnapshot buildStatusSnapshot() {
   snapshot.autoplayEnabled = liveState.autoplayActive;
   snapshot.activePlaylistId = g_playlistScheduler.state().activePlaylistId;
   snapshot.liveErrorSummary = g_liveErrorSummary;
-  snapshot.fps = g_frameCount > 0 && (millis() - g_lastFpsReportMs) > 0
-                     ? g_frameCount * 1000UL / (millis() - g_lastFpsReportMs)
-                     : 0;
+  snapshot.fps = g_fps;
   snapshot.loopUs = g_lastLoopUs;
 
   // Compute min/max/avg frame time over the ring buffer window.
@@ -402,30 +403,11 @@ lamp::web::StatusSnapshot buildStatusSnapshot() {
 
 lamp::web::TimeStatusSnapshot buildTimeStatusSnapshot() {
   lamp::web::TimeStatusSnapshot snapshot;
-  snapshot.currentTime = g_runtimeTimeState.hasValidTime ? g_timeSource.formattedTime() : "";
+  snapshot.currentTime = g_clock.text();
   snapshot.timezone = g_settings.clock.timezone;
-
-  // Map ArduinoNtpTimeSource internal status to API string.
-  switch (g_timeSource.lastSyncStatus()) {
-    case lamp::time::NtpSyncStatus::kSynced:
-      snapshot.syncStatus = "ntp_synced";
-      break;
-    case lamp::time::NtpSyncStatus::kPending:
-      snapshot.syncStatus = "ntp_pending";
-      break;
-    case lamp::time::NtpSyncStatus::kFailed:
-      snapshot.syncStatus = "ntp_failed";
-      break;
-    case lamp::time::NtpSyncStatus::kDisabled:
-      snapshot.syncStatus = "ntp_disabled";
-      break;
-    case lamp::time::NtpSyncStatus::kCached:
-      snapshot.syncStatus = "cached";
-      break;
-  }
-
-  snapshot.ntpServer = lamp::config::kNtpPrimaryServer;
-  snapshot.epoch = static_cast<long>(g_timeSource.lastEpoch());
+  snapshot.epoch = g_clock.now();
+  snapshot.syncStatus = lamp::time::clockCheckToString(g_clock.check());
+  snapshot.syncedAt = g_clock.checkedAt();
   return snapshot;
 }
 
@@ -439,8 +421,7 @@ void saveAndApplySettings(const lamp::settings::AppSettings& settings) {
     Serial.println("settings: save skipped because NVS backend is unavailable");
   }
   FastLED.setBrightness(lamp::settings::normalizeBrightness(g_settings.display.brightness));
-  refreshTime();
-  g_webServer.setStatusSnapshot(buildStatusSnapshot());
+  g_clock.setTimezone(g_settings.clock.timezone);
 }
 
 void requestNetworkChange() {
@@ -454,14 +435,11 @@ lamp::update::FirmwareReleaseInfo checkForFirmwareUpdates(const std::string& cha
     updateSettings.channel = channelOverride;
   }
 
-  const lamp::update::FirmwareReleaseInfo& release = g_updateService.check(updateSettings);
-  g_webServer.setStatusSnapshot(buildStatusSnapshot());
-  return release;
+  return g_updateService.check(updateSettings);
 }
 
 bool installFirmwareUpdate(std::string& error) {
   const bool installed = g_updateService.install(error);
-  g_webServer.setStatusSnapshot(buildStatusSnapshot());
   if (installed) {
     g_restartRequested = true;
   }
@@ -488,6 +466,12 @@ void tendNetwork(unsigned long nowMs) {
   g_lastWiFiTickMs = nowMs;
   if (g_wifi.tick(nowMs)) {
     applyNetworkState();
+  }
+}
+
+void tendClock(unsigned long nowMs) {
+  if (g_clock.tick(nowMs, g_wifi.state().link == lamp::network::WiFiLink::kOnline)) {
+    printClockState();
   }
 }
 
@@ -537,10 +521,7 @@ void printBootBanner() {
     Serial.print("active effect: ");
     Serial.println(effect->name());
   }
-  Serial.print("clock state: ");
-  Serial.println(g_timeState.statusLine.c_str());
-  Serial.print("current time: ");
-  Serial.println(g_runtimeTimeState.currentTime.c_str());
+  printClockState();
   Serial.print("sensor state: ");
   Serial.println(g_sensorState.statusLine.c_str());
   if (g_sensorState.available) {
@@ -549,6 +530,15 @@ void printBootBanner() {
     Serial.print("humidity %: ");
     Serial.println(g_sensorState.humidityPercent);
   }
+}
+
+void printHeartbeat(unsigned long nowMs) {
+  Serial.print("heartbeat uptime_ms=");
+  Serial.println(nowMs);
+  printNetworkState();
+  printClockState();
+  Serial.print("sensor state: ");
+  Serial.println(g_sensorState.statusLine.c_str());
 }
 
 // Before anything slow, so that the lamp lights up as soon as it gets power.
@@ -585,6 +575,7 @@ void connectWebServer() {
   g_firmwareWriter.setProgressCallback(showUpdateProgress);
   g_webServer.setUpdateCallbacks(checkForFirmwareUpdates, installFirmwareUpdate);
   g_webServer.setFirmwareUpload(&g_firmwareUpload, []() { g_restartRequested = true; });
+  g_webServer.setStatusCallback(buildStatusSnapshot);
   g_webServer.setTimeStatusCallback(buildTimeStatusSnapshot);
   g_webServer.setPresetServices(&g_presetRepository, &g_liveProgramService);
   g_webServer.setPlaylistServices(&g_playlistRepository, &g_presetRepository, &g_playlistScheduler,
@@ -596,6 +587,7 @@ void connectWebServer() {
 void setup() {
   startLog();
   loadSettings();
+  g_clock.setTimezone(g_settings.clock.timezone);
   startPicture();
   initializeFileSystem();
   // Formatting the file system on the very first start takes long: watch only from here on.
@@ -620,6 +612,7 @@ void loop() {
   }
   const unsigned long now = millis();
   tendNetwork(now);
+  tendClock(now);
   judgeNewFirmware(now);
   const unsigned long playlistDeltaMs = g_lastPlaylistTickMs == 0 ? 0 : now - g_lastPlaylistTickMs;
   g_lastPlaylistTickMs = now;
@@ -627,29 +620,16 @@ void loop() {
   std::vector<lamp::live::Diagnostic> playlistDiagnostics;
   g_playlistScheduler.advance(static_cast<uint32_t>(playlistDeltaMs), g_presetRepository,
                               g_liveProgramService, playlistDiagnostics);
-  if (now - g_lastTimeRefreshMs >= lamp::config::kTimeRefreshIntervalMs) {
-    g_lastTimeRefreshMs = now;
-    g_runtimeTimeState = g_timeRuntimeService.refresh(g_settings.clock, g_timeState, g_timeSource);
-    g_webServer.setStatusSnapshot(buildStatusSnapshot());
-  }
   if (now - g_lastSensorRefreshMs >= lamp::config::kSensorRefreshIntervalMs) {
     g_lastSensorRefreshMs = now;
     refreshSensorState();
-    g_webServer.setStatusSnapshot(buildStatusSnapshot());
   }
+#if APP_IS_DEV
   if (now - g_lastHeartbeatMs >= 5000UL) {
     g_lastHeartbeatMs = now;
-    g_webServer.setStatusSnapshot(buildStatusSnapshot());
-#if APP_IS_DEV
-    Serial.print("heartbeat uptime_ms=");
-    Serial.println(now);
-    printNetworkState();
-    Serial.print("clock state: ");
-    Serial.println(g_timeState.statusLine.c_str());
-    Serial.print("sensor state: ");
-    Serial.println(g_sensorState.statusLine.c_str());
-#endif
+    printHeartbeat(now);
   }
+#endif
   const unsigned long loopStart = micros();
   renderFrame(now);
   g_lastLoopUs = micros() - loopStart;
@@ -660,19 +640,5 @@ void loop() {
     g_lastLoopUs = micros() - loopStart;  // re-measure to include delay
   }
 
-  // Store frame time in ring buffer for min/max/avg diagnostics.
-  g_frameTimesUs[g_frameTimeIndex] = static_cast<uint32_t>(g_lastLoopUs);
-  g_frameTimeIndex = (g_frameTimeIndex + 1) % kFrameTimeWindow;
-  if (g_frameTimeFilled < kFrameTimeWindow) {
-    ++g_frameTimeFilled;
-  }
-
-  ++g_frameCount;
-  if (now - g_lastFpsReportMs >= 5000UL) {
-    g_lastFpsReportMs = now;
-    g_frameCount = 0;
-    // Reset frame timing window aligned with FPS window.
-    g_frameTimeIndex = 0;
-    g_frameTimeFilled = 0;
-  }
+  countFrame(now);
 }

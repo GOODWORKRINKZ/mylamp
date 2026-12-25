@@ -16,6 +16,27 @@ const rejectedPassword = "wrong-password";
 // The lamp tells this many times that it is still on its way into the home network.
 const reportsOnTheWayHome = 2;
 
+const clockCheckAgeAtFirstMs = 12 * 60 * 1000;
+// The timezones of src/time/LocalTime.cpp and the names Node knows them by.
+const timezoneNames = new Map([
+  ["UTC0", "UTC"],
+  ["EET-2", "Europe/Kaliningrad"],
+  ["MSK-3", "Europe/Moscow"],
+  ["SAMT-4", "Europe/Samara"],
+  ["YEKT-5", "Asia/Yekaterinburg"],
+  ["OMST-6", "Asia/Omsk"],
+  ["KRAT-7", "Asia/Krasnoyarsk"],
+  ["IRKT-8", "Asia/Irkutsk"],
+  ["YAKT-9", "Asia/Yakutsk"],
+  ["VLAT-10", "Asia/Vladivostok"],
+  ["MAGT-11", "Asia/Magadan"],
+  ["PETT-12", "Asia/Kamchatka"],
+  ["CET-1CEST,M3.5.0,M10.5.0/3", "Europe/Berlin"],
+  ["EET-2EEST,M3.5.0/3,M10.5.0/4", "Europe/Kiev"],
+  ["EST5EDT,M3.2.0/2,M11.1.0/2", "America/New_York"],
+  ["PST8PDT,M3.2.0/2,M11.1.0/2", "America/Los_Angeles"],
+]);
+
 const defaultScenarioId = "happy-path";
 const validScenarios = new Set([
   "happy-path",
@@ -231,6 +252,30 @@ function makeTimeSettings(overrides = {}) {
   };
 }
 
+function formatLocalTime(moment, timezone) {
+  const format = new Intl.DateTimeFormat("en-GB", { timeZone: timezoneNames.get(timezone), timeStyle: "medium" });
+  return format.format(moment);
+}
+
+// The lamp learns the time at home, from the internet, and keeps it wherever it goes next.
+// The words are those of src/time/LampClock.cpp.
+function reportClock(state) {
+  const { timezone } = state.timeSettings;
+  const online = state.network.link === "online";
+  const now = Date.now();
+  if (online && state.clockCheckedAt === 0) {
+    state.clockCheckedAt = now;
+  }
+  const isKnown = state.clockCheckedAt > 0;
+  return {
+    currentTime: isKnown ? formatLocalTime(now, timezone) : "",
+    timezone,
+    epoch: isKnown ? Math.floor(now / 1000) : 0,
+    syncStatus: online ? "synced" : "offline",
+    syncedAt: Math.floor(state.clockCheckedAt / 1000),
+  };
+}
+
 function createMockState(scenarioId) {
   const presets = [
     makePreset("upside-down", "Изнанка", snippetSources["upside-down"], ["dark", "atmospheric"]),
@@ -242,9 +287,6 @@ function createMockState(scenarioId) {
     version: runningVersion,
     channel: "dev",
     board: "esp32-c3-supermini",
-    clockStatus: "Clock: NTP ok",
-    syncStatus: "ntp_synced",
-    currentTime: "21:14:08",
     activeEffect: "boot-solid",
   };
 
@@ -393,6 +435,7 @@ function withDeviceDefaults(state, scenarioId) {
   state.startedAt = Date.now() - uptimeAtFirstMs;
   state.silentRequests = 0;
   state.network = findNetworkPlace(scenarioId, state.networkSettings);
+  state.clockCheckedAt = state.network.link === "online" ? Date.now() - clockCheckAgeAtFirstMs : 0;
   Object.assign(state.status, {
     resetReason: "power-on",
     freeHeapBytes: 143360,
@@ -411,6 +454,7 @@ function restartWith(state, version) {
   Object.assign(state.status, { version, resetReason: "software" });
   state.update = createUpdateSnapshot(state.status, { updateChannel: state.update.updateChannel });
   state.startedAt = Date.now();
+  state.clockCheckedAt = 0;
   state.silentRequests = silentRequestsOnRestart;
 }
 
@@ -597,7 +641,13 @@ export async function handleApi(req, res) {
   if (pathname === "/api/status" && method === "GET") {
     comeCloserToHome(state);
     const uptimeSeconds = Math.floor((Date.now() - state.startedAt) / 1000);
-    sendJson(res, 200, { ...state.status, ...reportNetwork(state), uptimeSeconds });
+    const { currentTime, syncStatus } = reportClock(state);
+    sendJson(res, 200, { ...state.status, ...reportNetwork(state), currentTime, syncStatus, uptimeSeconds });
+    return true;
+  }
+
+  if (pathname === "/api/time" && method === "GET") {
+    sendJson(res, 200, reportClock(state));
     return true;
   }
 
@@ -626,17 +676,14 @@ export async function handleApi(req, res) {
   }
 
   if (pathname === "/api/settings/time" && method === "POST") {
-    const payload = parseRequestBody(await readBody(req));
-    const timezone = payload && typeof payload.timezone === "string" ? payload.timezone : "";
-    if (!timezone) {
+    const { timezone } = parseRequestBody(await readBody(req));
+    if (!timezoneNames.has(timezone)) {
       sendJson(res, 400, { error: "invalid timezone" });
       return true;
     }
 
     state.timeSettings.timezone = timezone;
-    state.status.clockStatus = `Clock: ${timezone}`;
-    state.status.syncStatus = timezone === "UTC0" ? "ntp_disabled" : "ntp_synced";
-    sendJson(res, 200, { timezone: state.timeSettings.timezone });
+    sendJson(res, 200, { timezone });
     return true;
   }
 

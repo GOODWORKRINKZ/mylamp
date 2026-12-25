@@ -16,9 +16,7 @@ class PreferencesSettingsBackend : public ISettingsBackend {
   bool begin();
   bool isReady() const override;
   bool getString(const char* key, std::string& value) const override;
-  bool getBool(const char* key, bool& value) const override;
   void putString(const char* key, const std::string& value) override;
-  void putBool(const char* key, bool value) override;
 
  private:
   std::string namespaceName_;

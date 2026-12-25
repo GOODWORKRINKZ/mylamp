@@ -2,7 +2,8 @@ import "./styles/app.css";
 import { editorHelpSections } from "./editor/help";
 import { highlightLux } from "./editor/luxHighlight";
 import { starterSnippets, type StarterSnippet } from "./editor/snippets";
-import { setElementDisabled, setInputValue, setText, toggleElementHidden } from "./ui/dom";
+import { ClockPanel, renderClockModal } from "./ui/clockPanel";
+import { setText } from "./ui/dom";
 import { installEditorKeys } from "./ui/editorKeys";
 import { FirmwarePanel, renderFirmwareModal } from "./ui/firmwarePanel";
 import { NetworkPanel, renderNetworkModal } from "./ui/networkPanel";
@@ -18,7 +19,6 @@ import type {
   PresetPayload,
   ScenarioId,
   StatusPayload,
-  TimeSettingsPayload,
 } from "./dev/mockTypes";
 
 const app = document.querySelector<HTMLDivElement>("#app");
@@ -48,12 +48,7 @@ function getSelectedScenario(): ScenarioId {
 }
 
 let selectedScenario: ScenarioId = getSelectedScenario();
-let currentTimeSettings: TimeSettingsPayload | null = null;
 let currentStatus: StatusPayload | null = null;
-let timeModalOpen = false;
-let timeModalLoading = false;
-let timeModalSaving = false;
-let timeSettingsLoaded = false;
 let presetListItems: PresetListItem[] = [];
 let presetListLoading = false;
 let playlistItems: PlaylistPayload[] = [];
@@ -71,15 +66,6 @@ let framePollTimer = 0;
 let frameRequestInFlight = false;
 let frameFailures = 0;
 let currentDisplaySettings: DisplaySettingsPayload | null = null;
-
-const timezoneOptions: Array<{ value: string; label: string }> = [
-  { value: "UTC0", label: "UTC" },
-  { value: "EET-2EEST,M3.5.0/3,M10.5.0/4", label: "Kyiv / EET" },
-  { value: "MSK-3", label: "Moscow / MSK" },
-  { value: "CET-1CEST,M3.5.0,M10.5.0/3", label: "Berlin / CET" },
-  { value: "EST5EDT,M3.2.0/2,M11.1.0/2", label: "New York / EST" },
-  { value: "PST8PDT,M3.2.0/2,M11.1.0/2", label: "Los Angeles / PST" },
-];
 
 const blankEffectTemplate = `effect "new_effect"
 
@@ -571,37 +557,6 @@ function buildFormBody(values: Record<string, string>): string {
   });
 
   return params.toString();
-}
-
-function renderTimeModal(): string {
-  return `
-    <div class="modal" id="time-modal" hidden>
-      <div class="modal__backdrop" data-time-close="overlay"></div>
-      <section class="modal__dialog" role="dialog" aria-modal="true" aria-labelledby="time-modal-title">
-        <div class="modal__header">
-          <div>
-            <p class="eyebrow">Time</p>
-            <h2 id="time-modal-title">Время и часовой пояс</h2>
-          </div>
-          <button class="modal__close" id="time-close-button" type="button" aria-label="Закрыть">Закрыть</button>
-        </div>
-        <div class="modal__body">
-          <p class="modal__summary" id="time-summary">Открой модалку и лампа подгрузит текущий часовой пояс.</p>
-          <div class="status-note" id="time-settings-status">Ждём запрос к настройкам времени.</div>
-          <div class="status-note" id="time-sync-status" style="margin-bottom: 12px;">NTP: -</div>
-          <label class="field-stack" for="time-timezone-select">
-            <span>Часовой пояс</span>
-            <select id="time-timezone-select">
-              ${timezoneOptions.map((option) => `<option value="${option.value}">${option.label}</option>`).join("")}
-            </select>
-          </label>
-          <div class="modal__actions">
-            <button id="time-save-button" type="button">Сохранить</button>
-            <button class="button-secondary" id="time-cancel-button" type="button">Закрыть</button>
-          </div>
-        </div>
-      </section>
-    </div>`;
 }
 
 function formatDiagnostics(response: LiveDiagnosticResponse): string {
@@ -1149,7 +1104,7 @@ app.innerHTML = renderShellMarkup({
   helpSections: renderHelpSections(),
   networkModalMarkup: renderNetworkModal(),
   firmwareModalMarkup: renderFirmwareModal(),
-  timeModalMarkup: renderTimeModal(),
+  clockModalMarkup: renderClockModal(),
 });
 
 const panelOptions = {
@@ -1159,6 +1114,7 @@ const panelOptions = {
   },
 };
 const networkPanel = new NetworkPanel(panelOptions);
+const clockPanel = new ClockPanel(panelOptions);
 const firmwarePanel = new FirmwarePanel(panelOptions);
 
 function setEditorValue(value: string): void {
@@ -1416,158 +1372,6 @@ function bindSidebarTabs(): void {
   });
 }
 
-function syncTimeSettingsControls(): void {
-  const lockForm = timeModalLoading || timeModalSaving || !timeSettingsLoaded;
-  setElementDisabled("time-timezone-select", lockForm);
-  setElementDisabled("time-save-button", lockForm);
-  setElementDisabled("time-cancel-button", timeModalSaving);
-  setElementDisabled("time-close-button", timeModalSaving);
-}
-
-function applyTimeSettingsToForm(settings: TimeSettingsPayload): void {
-  currentTimeSettings = settings;
-  setInputValue("time-timezone-select", settings.timezone);
-
-  // Show NTP sync status from the most recent /api/status payload.
-  if (currentStatus) {
-    const label = syncStatusLabel(currentStatus.syncStatus);
-    setText("time-sync-status", `NTP: ${label}`);
-  }
-
-  syncTimeSettingsControls();
-}
-
-function openTimeModalShell(): void {
-  timeModalOpen = true;
-  timeSettingsLoaded = false;
-  toggleElementHidden("time-modal", false);
-  syncTimeSettingsControls();
-}
-
-function closeTimeModal(): void {
-  if (timeModalSaving) {
-    return;
-  }
-
-  timeModalOpen = false;
-  toggleElementHidden("time-modal", true);
-}
-
-async function refreshTimeSettings(): Promise<void> {
-  timeModalLoading = true;
-  timeSettingsLoaded = false;
-  syncTimeSettingsControls();
-  setText("time-summary", "Читаем текущий часовой пояс с лампы...");
-  setText("time-settings-status", "Загружаем настройки времени");
-
-  try {
-    const response = await fetch("/api/settings/time", { headers: buildApiHeaders() });
-    const payload = (await response.json()) as TimeSettingsPayload & { error?: string };
-    if (!response.ok) {
-      throw new Error(payload.error || `HTTP ${response.status}`);
-    }
-
-    applyTimeSettingsToForm(payload);
-    timeSettingsLoaded = true;
-    setText("time-summary", "Часовой пояс загружен. Можно выбрать новый и сохранить его на лампе.");
-    setText("time-settings-status", payload.timezone);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Неизвестная ошибка";
-    setText("time-summary", `Не удалось загрузить настройки времени: ${message}`);
-    setText("time-settings-status", "Настройки времени недоступны");
-  } finally {
-    timeModalLoading = false;
-    syncTimeSettingsControls();
-  }
-}
-
-async function openTimeSettingsModal(): Promise<void> {
-  openTimeModalShell();
-  await refreshTimeSettings();
-}
-
-async function saveTimeSettings(): Promise<void> {
-  if (!timeSettingsLoaded) {
-    setText("time-summary", "Сначала дождись успешной загрузки текущих настроек времени.");
-    setText("time-settings-status", "Сохранение заблокировано до успешного чтения");
-    return;
-  }
-
-  const timezone = (document.getElementById("time-timezone-select") as HTMLSelectElement | null)?.value || "UTC0";
-
-  timeModalSaving = true;
-  syncTimeSettingsControls();
-  setText("time-summary", "Сохраняем часовой пояс и просим лампу пересчитать время.");
-  setText("time-settings-status", "Отправляем настройки времени");
-
-  try {
-    const response = await fetch("/api/settings/time", {
-      method: "POST",
-      headers: buildFormHeaders(),
-      body: buildFormBody({ timezone }),
-    });
-    const payload = (await response.json()) as TimeSettingsPayload & { error?: string };
-    if (!response.ok) {
-      throw new Error(payload.error || `HTTP ${response.status}`);
-    }
-
-    applyTimeSettingsToForm(payload);
-    timeSettingsLoaded = true;
-    setText("time-summary", `Часовой пояс сохранён: ${payload.timezone}.`);
-    setText("time-settings-status", "Настройки времени сохранены");
-    void refreshStatus();
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Неизвестная ошибка";
-    setText("time-summary", `Не удалось сохранить время: ${message}`);
-    setText("time-settings-status", "Ошибка при сохранении времени");
-  } finally {
-    timeModalSaving = false;
-    syncTimeSettingsControls();
-  }
-}
-
-function bindTimeSettingsControls(): void {
-  const openButton = document.getElementById("statusbar-clock-action") as HTMLButtonElement | null;
-  const headerOpenButton = document.getElementById("time-settings-button") as HTMLButtonElement | null;
-  const closeButton = document.getElementById("time-close-button") as HTMLButtonElement | null;
-  const cancelButton = document.getElementById("time-cancel-button") as HTMLButtonElement | null;
-  const saveButton = document.getElementById("time-save-button") as HTMLButtonElement | null;
-  const modal = document.getElementById("time-modal") as HTMLDivElement | null;
-  const backdrop = modal?.querySelector<HTMLElement>("[data-time-close='overlay']") ?? null;
-
-  openButton?.addEventListener("click", () => {
-    void openTimeSettingsModal();
-  });
-
-  headerOpenButton?.addEventListener("click", () => {
-    void openTimeSettingsModal();
-  });
-
-  closeButton?.addEventListener("click", () => {
-    closeTimeModal();
-  });
-
-  cancelButton?.addEventListener("click", () => {
-    closeTimeModal();
-  });
-
-  saveButton?.addEventListener("click", () => {
-    void saveTimeSettings();
-  });
-
-  backdrop?.addEventListener("click", () => {
-    closeTimeModal();
-  });
-
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && timeModalOpen) {
-      closeTimeModal();
-    }
-  });
-
-  syncTimeSettingsControls();
-}
-
 function formatNumber(value: number | null, suffix: string): string {
   if (value === null || Number.isNaN(value)) {
     return "-";
@@ -1576,32 +1380,16 @@ function formatNumber(value: number | null, suffix: string): string {
   return `${value}${suffix}`;
 }
 
-function syncStatusLabel(status: string): string {
-  switch (status) {
-    case "ntp_synced":   return "синхронизировано";
-    case "ntp_pending":  return "ожидание…";
-    case "ntp_failed":   return "ошибка";
-    case "ntp_disabled": return "отключено";
-    case "cached":       return "кешировано";
-    default:             return status || "неизвестно";
-  }
-}
-
 function renderStatus(status: StatusPayload): void {
   currentStatus = status;
   renderPerf(status);
   networkPanel.showStatus(status);
+  clockPanel.showStatus(status);
   firmwarePanel.showHealth(status);
   setText("statusbar-build", `${status.version} · ${status.channel}`);
   setText("statusbar-preset", status.activePresetName || status.activePresetId || "Пусто");
   setText("statusbar-autoplay", status.autoplayEnabled ? "Вкл" : "Выкл");
   setText("statusbar-playlist", getPlaylistNameById(status.activePlaylistId) || "Нет");
-  setText("statusbar-clock", status.currentTime || status.clockStatus || "-");
-  // Show sync status as a secondary label near the clock.
-  const syncElem = document.getElementById("statusbar-clock");
-  if (syncElem && status.syncStatus) {
-    syncElem.setAttribute("title", `NTP: ${syncStatusLabel(status.syncStatus)}`);
-  }
   setText("statusbar-sensor", status.sensorStatus || "-");
   setText("statusbar-temp", formatNumber(status.temperatureC, " °C"));
   setText("statusbar-humidity", formatNumber(status.humidityPercent, " %"));
@@ -1888,7 +1676,6 @@ bindActionButtons();
 decodeShareLink();
 bindPresetListActions();
 bindPlaylistActions();
-bindTimeSettingsControls();
 bindDevScenarioControls();
 bindEditorFocusHints();
 bindSidebarTabs();

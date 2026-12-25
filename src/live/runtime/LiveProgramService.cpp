@@ -69,8 +69,7 @@ void LiveProgramService::restartEffectClock() {
 bool LiveProgramService::render(const RuntimeContext& runtimeContext,
                                 lamp::FrameBuffer& frameBuffer,
                                 const void* clockOverlay,
-                                const std::string& currentTime,
-                                bool clockVisible) const {
+                                const std::string& currentTime) const {
   if (!state_.active) {
     return false;
   }
@@ -87,9 +86,8 @@ bool LiveProgramService::render(const RuntimeContext& runtimeContext,
   context.humidityPercent = runtimeContext.humidityPercent;
   context.clockOverlay = static_cast<const lamp::effects::ClockOverlay*>(clockOverlay);
   context.currentTime = currentTime;
-  context.clockVisible = clockVisible;
   context.nowMs = runtimeContext.nowMs;
-  context.sensorAvailable = (runtimeContext.temperatureC > -100.0f);
+  context.sensorAvailable = runtimeContext.sensorAvailable;
   executor_.render(activeProgram_, context, frameBuffer);
   return true;
 }

@@ -128,10 +128,9 @@ void drawColon(int16_t originX, int16_t originY, lamp::FrameBuffer& fb,
 }  // namespace
 
 void ClockOverlay::render(const std::string& currentTime, lamp::FrameBuffer& frameBuffer,
-                          bool visible, uint32_t nowMs,
-                          float temperatureC, float humidityPercent, bool sensorAvailable,
-                          BlendMode blendMode, float alpha) const {
-  if (!visible || currentTime.size() < 8U) return;
+                          uint32_t nowMs, float temperatureC, float humidityPercent,
+                          bool sensorAvailable, BlendMode blendMode, float alpha) const {
+  if (currentTime.size() < 8U) return;
   if (!std::isdigit(static_cast<unsigned char>(currentTime[0])) ||
       !std::isdigit(static_cast<unsigned char>(currentTime[1])) || currentTime[2] != ':' ||
       !std::isdigit(static_cast<unsigned char>(currentTime[3])) ||

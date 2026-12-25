@@ -234,7 +234,7 @@ void Executor::render(const CompiledProgram& program, const ExecutionContext& co
     ++itemCount;
   }
 
-  if (program.clockConfig.enabled && context.clockVisible && context.clockOverlay != nullptr &&
+  if (program.clockConfig.enabled && context.clockOverlay != nullptr &&
       !context.currentTime.empty()) {
     items[itemCount].z = valueAt(values_, program.clockConfig.zExpression, 1.0f);
     items[itemCount].layerIndex = 0;
@@ -256,7 +256,7 @@ void Executor::render(const CompiledProgram& program, const ExecutionContext& co
     const RenderItem& item = items[itemIndex];
     if (item.isClock) {
       const float alpha = clampFloat(valueAt(values_, program.clockConfig.alphaExpression, 1.0f), 0.0f, 1.0f);
-      context.clockOverlay->render(context.currentTime, frameBuffer, true, context.nowMs,
+      context.clockOverlay->render(context.currentTime, frameBuffer, context.nowMs,
                                    context.temperatureC, context.humidityPercent, context.sensorAvailable,
                                    program.clockConfig.blendMode, alpha);
       continue;

@@ -56,18 +56,18 @@ void test_time_status_json_is_a_valid_object() {
   lamp::web::TimeStatusSnapshot snapshot;
   snapshot.currentTime = "12:34:56";
   snapshot.timezone = "MSK-3";
-  snapshot.syncStatus = "ntp_synced";
-  snapshot.ntpServer = "http://\"quoted\"";
-  snapshot.epoch = 1798190000L;
+  snapshot.syncStatus = "synced";
+  snapshot.epoch = 1798190000;
+  snapshot.syncedAt = 1798187000;
 
   DynamicJsonDocument document(1024);
   TEST_ASSERT_TRUE(deserializeJson(document, lamp::web::buildTimeStatusJson(snapshot)) ==
                    DeserializationError::Ok);
   TEST_ASSERT_EQUAL_STRING("12:34:56", document["currentTime"].as<const char*>());
   TEST_ASSERT_EQUAL_STRING("MSK-3", document["timezone"].as<const char*>());
-  TEST_ASSERT_EQUAL_STRING("ntp_synced", document["syncStatus"].as<const char*>());
-  TEST_ASSERT_EQUAL_STRING("http://\"quoted\"", document["ntpServer"].as<const char*>());
-  TEST_ASSERT_TRUE(document["epoch"].as<long>() == 1798190000L);
+  TEST_ASSERT_EQUAL_STRING("synced", document["syncStatus"].as<const char*>());
+  TEST_ASSERT_TRUE(document["epoch"].as<int64_t>() == 1798190000);
+  TEST_ASSERT_TRUE(document["syncedAt"].as<int64_t>() == 1798187000);
 }
 
 }  // namespace

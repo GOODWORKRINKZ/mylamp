@@ -1,4 +1,5 @@
 import assert from "assert";
+import { readFileSync } from "fs";
 import http from "http";
 import { handleApi } from "../mockApi.mjs";
 
@@ -80,33 +81,37 @@ async function waitForRestart(baseUrl, scenario) {
   return answer.payload;
 }
 
+// A lamp in its first minute, and the requests to it.
+async function openScenario(baseUrl, scenario) {
+  const headers = {
+    "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+    "X-Dev-Scenario": scenario,
+  };
+  await requestJson(baseUrl, "/__dev/reset", "POST", null, headers);
+  return {
+    ask: (path) => requestJson(baseUrl, path, "GET", null, headers),
+    save: (path, form) => requestJson(baseUrl, path, "POST", form, headers),
+  };
+}
+
+// Waits until the lamp has settled in some network.
+async function followLamp(ask) {
+  const links = [];
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const { statusCode, payload } = await ask("/api/status");
+    links.push(statusCode === 200 ? payload.networkLink : "silence");
+    if (links.at(-1) !== "silence" && links.at(-1) !== "connecting") {
+      return { links, status: payload };
+    }
+  }
+  return { links, status: null };
+}
+
 // The mock lamp gets into the home network, does not get into it, or leaves the page behind,
 // and tells about it with the same words as the real one.
 async function testNetworkMoves(baseUrl) {
-  const openScenario = async (scenario) => {
-    const headers = {
-      "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-      "X-Dev-Scenario": scenario,
-    };
-    await requestJson(baseUrl, "/__dev/reset", "POST", null, headers);
-    return {
-      ask: (path) => requestJson(baseUrl, path, "GET", null, headers),
-      save: (form) => requestJson(baseUrl, "/api/settings/network", "POST", form, headers),
-    };
-  };
-  const followLamp = async (ask) => {
-    const links = [];
-    for (let attempt = 0; attempt < 6; attempt += 1) {
-      const { statusCode, payload } = await ask("/api/status");
-      links.push(statusCode === 200 ? payload.networkLink : "silence");
-      if (links.at(-1) !== "silence" && links.at(-1) !== "connecting") {
-        return { links, status: payload };
-      }
-    }
-    return { links, status: null };
-  };
-
-  const { ask, save } = await openScenario("happy-path");
+  const { ask, save: saveSettings } = await openScenario(baseUrl, "happy-path");
+  const save = (form) => saveSettings("/api/settings/network", form);
   const { payload: ownNetwork } = await ask("/api/status");
   assert.equal(ownNetwork.networkMode, "ap");
   assert.equal(ownNetwork.networkLink, "access-point");
@@ -158,20 +163,67 @@ async function testNetworkMoves(baseUrl) {
   assert.equal(refusal.status.networkProblem, "password-rejected");
   assert.equal(refusal.status.networkStatus, "AP: MYLAMP");
 
-  const strangers = await openScenario("offline-ish");
+  const strangers = await openScenario(baseUrl, "offline-ish");
   const { payload: outOfReach } = await strangers.ask("/api/status");
   assert.equal(outOfReach.networkLink, "fallback");
   assert.equal(outOfReach.networkProblem, "network-not-found");
 
   // The home network stays remembered, but the page there has lost the lamp.
-  const homely = await openScenario("autoplay");
+  const homely = await openScenario(baseUrl, "autoplay");
   const { payload: atHome } = await homely.ask("/api/status");
   assert.equal(atHome.networkLink, "online");
   assert.equal(atHome.ownNetwork, "");
-  assert.equal((await homely.save("mode=ap")).payload.clientSsid, atHome.homeNetwork);
+  assert.equal((await homely.save("/api/settings/network", "mode=ap")).payload.clientSsid, atHome.homeNetwork);
   assert.equal((await followLamp(homely.ask)).status, null);
-  await openScenario("autoplay");
+  await openScenario(baseUrl, "autoplay");
   assert.equal((await homely.ask("/api/status")).statusCode, 200);
+}
+
+// The mock lamp learns the time at home, like the real one, and takes the same timezones.
+async function testClock(baseUrl) {
+  const homely = await openScenario(baseUrl, "autoplay");
+  const { payload: atHome } = await homely.ask("/api/time");
+  assert.equal(atHome.syncStatus, "synced");
+  assert.ok(Math.abs(atHome.epoch - Date.now() / 1000) < 5);
+  assert.ok(atHome.syncedAt > 0 && atHome.syncedAt < atHome.epoch);
+
+  // The memory of the last check does not outlive a restart: the lamp asks again.
+  await requestJson(baseUrl, "/api/update/upload", "POST", "firmware", {
+    "X-Dev-Scenario": "autoplay",
+    "X-Firmware-Size": "8",
+  });
+  await waitForRestart(baseUrl, "autoplay");
+  assert.ok((await homely.ask("/api/time")).payload.syncedAt > atHome.syncedAt);
+
+  const { ask, save } = await openScenario(baseUrl, "happy-path");
+  const unknown = { currentTime: "", timezone: "UTC0", epoch: 0, syncStatus: "offline", syncedAt: 0 };
+  assert.deepEqual((await ask("/api/time")).payload, unknown);
+
+  await save("/api/settings/network", "mode=client&clientSsid=HomeWiFi&clientPassword=secret123");
+  const { status } = await followLamp(ask);
+  assert.equal(status.syncStatus, "synced");
+  assert.match(status.currentTime, /^\d\d:\d\d:\d\d$/);
+
+  const source = readFileSync(new URL("../../src/time/LocalTime.cpp", import.meta.url), "utf8");
+  const [, list] = source.split("kTimezones[] = {");
+  const timezones = Array.from(list.split("};")[0].matchAll(/"([^"]+)"/g), ([, rule]) => rule);
+  assert.ok(timezones.includes("MSK-3"), "the timezones must be read");
+  for (const timezone of timezones) {
+    const saved = await save("/api/settings/time", `timezone=${encodeURIComponent(timezone)}`);
+    assert.deepEqual(saved, { statusCode: 200, payload: { timezone } });
+  }
+
+  await save("/api/settings/time", "timezone=MSK-3");
+  for (const form of ["timezone=MSK", "timezone=", ""]) {
+    const refusal = await save("/api/settings/time", form);
+    assert.deepEqual(refusal, { statusCode: 400, payload: { error: "invalid timezone" } });
+  }
+  assert.deepEqual((await ask("/api/settings/time")).payload, { timezone: "MSK-3" });
+
+  const { payload: moscow } = await ask("/api/time");
+  const secondsOfDay = (moscow.epoch + 3 * 60 * 60) % (24 * 60 * 60);
+  const [hours, minutes, seconds] = moscow.currentTime.split(":").map(Number);
+  assert.equal((hours * 60 + minutes) * 60 + seconds, secondsOfDay);
 }
 
 async function main() {
@@ -316,31 +368,7 @@ async function main() {
     assert.notEqual(afterRefusal.payload.availableVersion, "");
 
     await testNetworkMoves(baseUrl);
-
-    const timeSettingsResponse = await requestJson(baseUrl, "/api/settings/time", "GET", null, {
-      "X-Dev-Scenario": "happy-path",
-    });
-    assert.equal(timeSettingsResponse.statusCode, 200);
-    assert.equal(typeof timeSettingsResponse.payload.timezone, "string");
-
-    const timeSettingsSaveResponse = await requestJson(
-      baseUrl,
-      "/api/settings/time",
-      "POST",
-      "timezone=MSK-3",
-      {
-        "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-        "X-Dev-Scenario": "happy-path",
-      },
-    );
-    assert.equal(timeSettingsSaveResponse.statusCode, 200);
-    assert.equal(timeSettingsSaveResponse.payload.timezone, "MSK-3");
-
-    const timeSettingsReadback = await requestJson(baseUrl, "/api/settings/time", "GET", null, {
-      "X-Dev-Scenario": "happy-path",
-    });
-    assert.equal(timeSettingsReadback.statusCode, 200);
-    assert.equal(timeSettingsReadback.payload.timezone, "MSK-3");
+    await testClock(baseUrl);
   } finally {
     await cleanup();
   }

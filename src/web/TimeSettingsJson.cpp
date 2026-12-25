@@ -1,43 +1,20 @@
 #include "web/TimeSettingsJson.h"
 
-#include "AppConfig.h"
+#include "time/LocalTime.h"
 #include "web/JsonText.h"
 
 namespace lamp::web {
-
-namespace {
-
-bool isSupportedTimezone(const std::string& value) {
-  static constexpr const char* kSupportedTimezones[] = {
-      "UTC0",
-      "EET-2EEST,M3.5.0/3,M10.5.0/4",
-      "MSK-3",
-      "CET-1CEST,M3.5.0,M10.5.0/3",
-      "EST5EDT,M3.2.0/2,M11.1.0/2",
-      "PST8PDT,M3.2.0/2,M11.1.0/2",
-  };
-
-  for (const char* supported : kSupportedTimezones) {
-    if (value == supported) {
-      return true;
-    }
-  }
-
-  return false;
-}
-
-}  // namespace
 
 std::string buildTimeSettingsJson(const settings::AppSettings& settings) {
   return std::string("{\"timezone\":\"") + escapeJson(settings.clock.timezone) + "\"}";
 }
 
 bool applyTimeSettingsUpdate(const std::string& timezone, settings::AppSettings& settings) {
-  if (!isSupportedTimezone(timezone)) {
+  if (!time::isKnownTimezone(timezone)) {
     return false;
   }
 
-  settings.clock.timezone = timezone.empty() ? lamp::config::kTimeZone : timezone;
+  settings.clock.timezone = timezone;
   return true;
 }
 

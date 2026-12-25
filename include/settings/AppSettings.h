@@ -6,9 +6,12 @@
 
 #include "AppConfig.h"
 #include "network/NetworkSettings.h"
-#include "time/TimePlanner.h"
 
 namespace lamp::settings {
+
+struct ClockSettings {
+  std::string timezone = config::kTimeZone;  // one of those isKnownTimezone() accepts
+};
 
 struct UpdateSettings {
   std::string channel = "stable";
@@ -21,13 +24,12 @@ struct DisplaySettings {
 
 struct AppSettings {
   network::NetworkSettings network;
-  time::ClockSettings clock;
+  ClockSettings clock;
   UpdateSettings update;
   DisplaySettings display;
 
   AppSettings() {
     network.accessPointName = config::kAccessPointPrefix;
-    clock.timezone = config::kTimeZone;
   }
 };
 

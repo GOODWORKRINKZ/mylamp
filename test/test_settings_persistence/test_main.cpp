@@ -28,21 +28,8 @@ class FakeSettingsBackend final : public lamp::settings::ISettingsBackend {
     return true;
   }
 
-  bool getBool(const char* key, bool& value) const override {
-    const auto it = values.find(key);
-    if (it == values.end()) {
-      return false;
-    }
-    value = it->second == "true";
-    return true;
-  }
-
   void putString(const char* key, const std::string& value) override {
     values[key] = value;
-  }
-
-  void putBool(const char* key, bool value) override {
-    values[key] = value ? "true" : "false";
   }
 };
 
@@ -85,7 +72,6 @@ void test_load_uses_defaults_when_storage_is_empty() {
   TEST_ASSERT_EQUAL_INT(static_cast<int>(lamp::network::NetworkMode::kAccessPoint),
                         static_cast<int>(settings.network.preferredMode));
   TEST_ASSERT_EQUAL_STRING("MYLAMP", settings.network.accessPointName.c_str());
-  TEST_ASSERT_TRUE(settings.clock.enabled);
   TEST_ASSERT_EQUAL_STRING("UTC0", settings.clock.timezone.c_str());
   TEST_ASSERT_EQUAL_STRING("stable", settings.update.channel.c_str());
 }
@@ -96,8 +82,6 @@ void test_load_reads_saved_network_clock_and_update_settings() {
   backend.values["network.apName"] = "MYLAMP-ROOM";
   backend.values["network.clSsid"] = "HomeWiFi";
   backend.values["network.clPass"] = "secret";
-  backend.values["clock.enabled"] = "false";
-  backend.values["clock.cached"] = "false";
   backend.values["clock.timezone"] = "MSK-3";
   backend.values["update.channel"] = "dev";
 
@@ -108,8 +92,6 @@ void test_load_reads_saved_network_clock_and_update_settings() {
                         static_cast<int>(settings.network.preferredMode));
   TEST_ASSERT_EQUAL_STRING("MYLAMP-ROOM", settings.network.accessPointName.c_str());
   TEST_ASSERT_EQUAL_STRING("HomeWiFi", settings.network.clientSsid.c_str());
-  TEST_ASSERT_FALSE(settings.clock.enabled);
-  TEST_ASSERT_FALSE(settings.clock.showCachedTimeWhenOffline);
   TEST_ASSERT_EQUAL_STRING("MSK-3", settings.clock.timezone.c_str());
   TEST_ASSERT_EQUAL_STRING("dev", settings.update.channel.c_str());
 }
@@ -124,6 +106,16 @@ void test_load_normalizes_invalid_update_channel_to_stable() {
   TEST_ASSERT_EQUAL_STRING("stable", settings.update.channel.c_str());
 }
 
+void test_load_replaces_an_unknown_timezone() {
+  FakeSettingsBackend backend;
+  backend.values["clock.timezone"] = "Mars/Base";
+
+  lamp::settings::AppSettingsPersistence persistence;
+  const lamp::settings::AppSettings settings = persistence.load(backend);
+
+  TEST_ASSERT_EQUAL_STRING("UTC0", settings.clock.timezone.c_str());
+}
+
 void test_save_persists_network_clock_and_update_settings() {
   FakeSettingsBackend backend;
   lamp::settings::AppSettings settings;
@@ -131,8 +123,6 @@ void test_save_persists_network_clock_and_update_settings() {
   settings.network.accessPointName = "MYLAMP-ROOM";
   settings.network.clientSsid = "HomeWiFi";
   settings.network.clientPassword = "secret";
-  settings.clock.enabled = true;
-  settings.clock.showCachedTimeWhenOffline = false;
   settings.clock.timezone = "MSK-3";
   settings.update.channel = "dev";
 
@@ -145,8 +135,6 @@ void test_save_persists_network_clock_and_update_settings() {
   TEST_ASSERT_EQUAL_STRING("MYLAMP-ROOM", backend.values["network.apName"].c_str());
   TEST_ASSERT_EQUAL_STRING("HomeWiFi", backend.values["network.clSsid"].c_str());
   TEST_ASSERT_EQUAL_STRING("secret", backend.values["network.clPass"].c_str());
-  TEST_ASSERT_EQUAL_STRING("true", backend.values["clock.enabled"].c_str());
-  TEST_ASSERT_EQUAL_STRING("false", backend.values["clock.cached"].c_str());
   TEST_ASSERT_EQUAL_STRING("MSK-3", backend.values["clock.timezone"].c_str());
   TEST_ASSERT_EQUAL_STRING("dev", backend.values["update.channel"].c_str());
 }
@@ -205,6 +193,7 @@ int main(int argc, char** argv) {
   RUN_TEST(test_load_uses_defaults_when_storage_is_empty);
   RUN_TEST(test_load_reads_saved_network_clock_and_update_settings);
   RUN_TEST(test_load_normalizes_invalid_update_channel_to_stable);
+  RUN_TEST(test_load_replaces_an_unknown_timezone);
   RUN_TEST(test_save_persists_network_clock_and_update_settings);
   RUN_TEST(test_save_normalizes_invalid_update_channel_to_stable);
   RUN_TEST(test_settings_access_load_skips_unready_backend);

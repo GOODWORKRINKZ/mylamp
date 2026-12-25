@@ -51,7 +51,6 @@ std::string buildStatusJson(const StatusSnapshot& snapshot) {
   appendText(fields, "networkProblem", snapshot.network.problem);
   appendText(fields, "homeNetwork", snapshot.network.homeNetwork);
   appendText(fields, "ownNetwork", snapshot.network.ownNetwork);
-  appendText(fields, "clockStatus", snapshot.clockStatus);
   appendText(fields, "syncStatus", snapshot.syncStatus);
   appendText(fields, "currentTime", snapshot.currentTime);
   appendText(fields, "sensorStatus", snapshot.sensorStatus);

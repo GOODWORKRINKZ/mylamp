@@ -20,7 +20,7 @@ void test_status_json_contains_build_and_runtime_fields() {
   snapshot.updateError = "";
   snapshot.network.mode = "ap";
   snapshot.network.statusLine = "AP: MYLAMP";
-  snapshot.clockStatus = "Clock: unavailable";
+  snapshot.syncStatus = "offline";
   snapshot.currentTime = "";
   snapshot.sensorStatus = "Sensor: unavailable";
   snapshot.sensorAvailable = false;
@@ -48,6 +48,8 @@ void test_status_json_contains_build_and_runtime_fields() {
   TEST_ASSERT_NOT_EQUAL(-1, static_cast<int>(json.find("\"availableVersion\":\"\"")));
   TEST_ASSERT_NOT_EQUAL(-1, static_cast<int>(json.find("\"updateError\":\"\"")));
   TEST_ASSERT_NOT_EQUAL(-1, static_cast<int>(json.find("\"networkMode\":\"ap\"")));
+  TEST_ASSERT_NOT_EQUAL(-1, static_cast<int>(json.find("\"syncStatus\":\"offline\"")));
+  TEST_ASSERT_NOT_EQUAL(-1, static_cast<int>(json.find("\"currentTime\":\"\"")));
   TEST_ASSERT_NOT_EQUAL(-1, static_cast<int>(json.find("\"sensorStatus\":\"Sensor: unavailable\"")));
   TEST_ASSERT_NOT_EQUAL(-1, static_cast<int>(json.find("\"temperatureC\":null")));
   TEST_ASSERT_NOT_EQUAL(-1, static_cast<int>(json.find("\"humidityPercent\":null")));
@@ -76,7 +78,7 @@ void test_status_json_escapes_quotes_and_backslashes() {
   snapshot.updateError = "checksum \"mismatch\"";
   snapshot.network.mode = "client";
   snapshot.network.statusLine = "IP: \"192.168.1.55\"";
-  snapshot.clockStatus = "Clock: NTP";
+  snapshot.syncStatus = "synced";
   snapshot.currentTime = "12:34:56";
   snapshot.sensorStatus = "Sensor: ok";
   snapshot.sensorAvailable = true;

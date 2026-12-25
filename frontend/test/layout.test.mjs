@@ -11,7 +11,7 @@ async function main() {
     helpSections: '<section class="help-card">Help</section>',
     networkModalMarkup: '<div id="network-modal" hidden></div>',
     firmwareModalMarkup: '<div id="firmware-modal" hidden></div>',
-    timeModalMarkup: '<div id="time-modal" hidden></div>',
+    clockModalMarkup: '<div id="clock-modal" hidden></div>',
   });
 
   assert.match(html, /id="network-settings-button"/);
@@ -20,9 +20,9 @@ async function main() {
   assert.match(html, /id="firmware-settings-button"/);
   assert.match(html, /aria-label="Прошивка"/);
   assert.match(html, /title="Прошивка"/);
-  assert.match(html, /id="time-settings-button"/);
-  assert.match(html, /aria-label="Часовой пояс"/);
-  assert.match(html, /title="Часовой пояс"/);
+  assert.match(html, /id="clock-settings-button"/);
+  assert.match(html, /aria-label="Часы"/);
+  assert.match(html, /title="Часы"/);
   assert.match(html, /header-device-actions/);
   assert.match(html, /<svg/);
   assert.match(html, /workspace__editor/);
@@ -42,7 +42,7 @@ async function main() {
   assert.match(html, /id="statusbar-clock-action"/);
   assert.match(html, /id="statusbar-temp"/);
   assert.match(html, /id="firmware-modal"/);
-  assert.match(html, /id="time-modal"/);
+  assert.match(html, /id="clock-modal"/);
 }
 
 main().catch((error) => {

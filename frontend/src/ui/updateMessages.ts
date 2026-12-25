@@ -1,6 +1,8 @@
 // What the firmware panel says. The lamp answers with short codes; here every code becomes a
-// Russian sentence that also tells what to do next. No imports and no DOM: the tests compile
-// this file alone and compare it with the codes written in the firmware sources.
+// Russian sentence that also tells what to do next. No DOM: the tests run this file in Node and
+// compare it with the codes written in the firmware sources.
+
+import { describeDuration, explainError } from "./commonMessages.js";
 
 const errorTexts: Record<string, string> = {
   // The way to GitHub.
@@ -49,25 +51,14 @@ const errorTexts: Record<string, string> = {
   "upload-forbidden": "Лампа принимает файлы только со своей страницы. Обнови страницу и попробуй ещё раз.",
 
   // What the page finds out by itself.
-  "lamp-silent": "Лампа не отвечает. Проверь, что она включена и в той же сети.",
   "lamp-not-restarted": "Лампа отвечает, но так и не перезапустилась: прошивка прежняя. Попробуй ещё раз.",
   "lamp-not-returned":
     "Лампа не вернулась за две минуты. Выключи её и включи снова: если новая прошивка негодная, лампа возьмёт прежнюю.",
 };
 
 export function explainUpdateError(code: string): string {
-  const known = errorTexts[code];
-  if (known) {
-    return known;
-  }
-
-  const [, fromLamp, status] = /^(lamp-)?http-(\d+)$/.exec(code) ?? [];
-  if (status) {
-    return fromLamp
-      ? `Лампа ответила ошибкой ${status}. Обнови страницу и попробуй ещё раз.`
-      : `GitHub ответил ошибкой ${status}. Попробуй позже.`;
-  }
-  return `Неизвестная ошибка: ${code}.`;
+  const [, status] = /^http-(\d+)$/.exec(code) ?? [];
+  return status ? `GitHub ответил ошибкой ${status}. Попробуй позже.` : explainError(code, errorTexts);
 }
 
 export type UpdateView = {
@@ -121,19 +112,6 @@ export function describeReturn(running: string, expected: string, previous: stri
   return `Лампа перезапустилась, на ней ${running}, как и было. Если в файле другая версия, значит, она не запустилась и лампа вернула прежнюю.`;
 }
 
-export function describeUptime(seconds: number): string {
-  const minutes = Math.floor(seconds / 60);
-  const hours = Math.floor(minutes / 60);
-  const days = Math.floor(hours / 24);
-  if (days > 0) {
-    return `${days} дн ${hours % 24} ч`;
-  }
-  if (hours > 0) {
-    return `${hours} ч ${minutes % 60} мин`;
-  }
-  return minutes > 0 ? `${minutes} мин` : "меньше минуты";
-}
-
 export type LampHealth = {
   uptimeSeconds: number;
   resetReason: string;
@@ -157,7 +135,7 @@ function describeSignal(dbm: number): string {
 
 export function describeHealth(health: LampHealth): string {
   const facts = [
-    `Работает ${describeUptime(health.uptimeSeconds)}${startTexts[health.resetReason] ?? ""}`,
+    `Работает ${describeDuration(health.uptimeSeconds)}${startTexts[health.resetReason] ?? ""}`,
     `свободно ${Math.round(health.freeHeapBytes / 1024)} КБ памяти`,
   ];
   if (health.wifiRssiDbm !== null) {

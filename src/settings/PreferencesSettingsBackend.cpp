@@ -38,32 +38,12 @@ bool PreferencesSettingsBackend::getString(const char* key, std::string& value) 
   return true;
 }
 
-bool PreferencesSettingsBackend::getBool(const char* key, bool& value) const {
-  if (!ready_) {
-    return false;
-  }
-
-  if (!preferences_.isKey(key)) {
-    return false;
-  }
-  value = preferences_.getBool(key, false);
-  return true;
-}
-
 void PreferencesSettingsBackend::putString(const char* key, const std::string& value) {
   if (!ready_) {
     return;
   }
 
   preferences_.putString(key, value.c_str());
-}
-
-void PreferencesSettingsBackend::putBool(const char* key, bool value) {
-  if (!ready_) {
-    return;
-  }
-
-  preferences_.putBool(key, value);
 }
 
 }  // namespace lamp::settings

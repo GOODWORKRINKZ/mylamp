@@ -24,7 +24,6 @@ struct ExecutionContext {
   // Clock overlay integration (Phase 7)
   const lamp::effects::ClockOverlay* clockOverlay = nullptr;
   std::string currentTime;
-  bool clockVisible = true;
   uint32_t nowMs = 0;
   bool sensorAvailable = false;
 };
