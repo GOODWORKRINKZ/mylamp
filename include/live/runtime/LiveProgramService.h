@@ -31,6 +31,8 @@ class LiveProgramService {
   void stop();
   void setAutoplayActive(bool active);
   LiveProgramState state() const;
+  // The running program draws nothing at all: that is how the lamp is switched off.
+  bool isDark() const;
   bool render(const RuntimeContext& runtimeContext, lamp::FrameBuffer& frameBuffer,
               const void* clockOverlay = nullptr,
               const std::string& currentTime = "") const;

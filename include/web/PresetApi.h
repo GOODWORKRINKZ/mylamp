@@ -2,6 +2,7 @@
 
 #include <string>
 
+#include "live/PictureMemory.h"
 #include "live/PresetRepository.h"
 #include "live/runtime/LiveProgramService.h"
 
@@ -22,6 +23,7 @@ PresetApiResponse handleDeletePresetRequest(lamp::live::PresetRepository& reposi
                                             const std::string& presetId);
 PresetApiResponse handleActivatePresetRequest(
     const lamp::live::PresetRepository& repository,
-    lamp::live::runtime::LiveProgramService& runtimeService, const std::string& presetId);
+    lamp::live::runtime::LiveProgramService& runtimeService,
+    lamp::live::PictureMemory& pictureMemory, const std::string& presetId);
 
 }  // namespace lamp::web

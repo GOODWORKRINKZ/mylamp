@@ -16,6 +16,7 @@
 #include "effects/ProgressColumn.h"
 #include "effects/SolidColorEffect.h"
 #include "embedded_resources.h"
+#include "live/PictureMemory.h"
 #include "live/PlaylistRepository.h"
 #include "live/runtime/LiveProgramService.h"
 #include "live/runtime/PlaylistScheduler.h"
@@ -82,6 +83,7 @@ lamp::settings::PreferencesSettingsBackend g_settingsBackend;
 lamp::storage::LittleFsFileStore g_fileStore(LittleFS);
 lamp::live::PresetRepository g_presetRepository(g_fileStore);
 lamp::live::PlaylistRepository g_playlistRepository(g_fileStore);
+lamp::live::PictureMemory g_pictureMemory(g_fileStore);
 lamp::network::ArduinoWiFiAdapter g_wifiAdapter;
 lamp::network::WiFiSupervisor g_wifi(g_wifiAdapter);
 lamp::network::LampAnnouncement g_announcement;
@@ -116,7 +118,6 @@ unsigned long g_lastProgressMs = 0;
 unsigned long g_lastWiFiTickMs = 0;
 unsigned long g_networkChangeRequestedMs = 0;
 bool g_networkChangeRequested = false;
-bool g_fileSystemReady = false;
 bool g_restartRequested = false;
 bool g_wasLiveActive = false;
 std::string g_liveErrorSummary;
@@ -224,23 +225,21 @@ void countFrame(unsigned long nowMs) {
 
 void seedFactoryPresets();
 
-void initializeFileSystem() {
-  g_fileStore.setReady(false);
+// The very first start has to format the partition. That takes long; mounting does not.
+bool mountFileSystem(bool format) {
   // The data partition is labelled "littlefs" in partitions_ota.csv; the Arduino default
   // label is "spiffs", which silently left the lamp without persistent storage.
-  g_fileSystemReady = LittleFS.begin(true, "/littlefs", 10, "littlefs");
-  if (!g_fileSystemReady) {
-    Serial.println("filesystem: mount failed");
+  const bool mounted = LittleFS.begin(format, "/littlefs", 10, "littlefs") &&
+                       lamp::storage::ensureContentDirectories(LittleFS);
+  g_fileStore.setReady(mounted);
+  return mounted;
+}
+
+void prepareContent() {
+  if (!g_fileStore.isReady()) {
+    Serial.println("filesystem: not available, nothing will be saved");
     return;
   }
-
-  if (!lamp::storage::ensureContentDirectories(LittleFS)) {
-    Serial.println("filesystem: failed to prepare content directories");
-    g_fileSystemReady = false;
-    return;
-  }
-
-  g_fileStore.setReady(true);
 
   const std::vector<std::string> presets = g_fileStore.list(lamp::storage::kPresetsDirectory);
   const std::vector<std::string> playlists = g_fileStore.list(lamp::storage::kPlaylistsDirectory);
@@ -541,13 +540,37 @@ void printHeartbeat(unsigned long nowMs) {
   Serial.println(g_sensorState.statusLine.c_str());
 }
 
+// False: the lamp has not shown anything yet, or it is no longer there.
+bool bringPictureBack() {
+  const lamp::live::Picture picture = g_pictureMemory.recall();
+  std::vector<lamp::live::Diagnostic> diagnostics;
+  lamp::live::PresetModel preset;
+  lamp::live::PlaylistModel playlist;
+  switch (picture.kind) {
+    case lamp::live::Picture::Kind::kPreset:
+      return g_presetRepository.load(picture.content, preset) &&
+             g_liveProgramService.activatePreset(preset, diagnostics);
+    case lamp::live::Picture::Kind::kPlaylist:
+      return g_playlistRepository.load(picture.content, playlist) &&
+             g_playlistScheduler.start(playlist, g_presetRepository, g_liveProgramService,
+                                       diagnostics);
+    case lamp::live::Picture::Kind::kSource:
+      return g_liveProgramService.runTemporary(picture.content, diagnostics);
+    case lamp::live::Picture::Kind::kNone:
+      break;
+  }
+  return false;
+}
+
 // Before anything slow, so that the lamp lights up as soon as it gets power.
 void startPicture() {
   FastLED.addLeds<WS2812B, lamp::config::kLedDataPin, GRB>(g_leds, lamp::config::kPixelCount);
   FastLED.setBrightness(lamp::settings::normalizeBrightness(g_settings.display.brightness));
   g_effectRegistry.add(g_bootEffect);
-  std::vector<lamp::live::Diagnostic> diagnostics;
-  g_liveProgramService.runTemporary(kFireplaceSource, diagnostics);
+  if (!bringPictureBack()) {
+    std::vector<lamp::live::Diagnostic> diagnostics;
+    g_liveProgramService.runTemporary(kFireplaceSource, diagnostics);
+  }
   renderFrame(0);
 }
 
@@ -577,7 +600,7 @@ void connectWebServer() {
   g_webServer.setFirmwareUpload(&g_firmwareUpload, []() { g_restartRequested = true; });
   g_webServer.setStatusCallback(buildStatusSnapshot);
   g_webServer.setTimeStatusCallback(buildTimeStatusSnapshot);
-  g_webServer.setPresetServices(&g_presetRepository, &g_liveProgramService);
+  g_webServer.setPresetServices(&g_presetRepository, &g_liveProgramService, &g_pictureMemory);
   g_webServer.setPlaylistServices(&g_playlistRepository, &g_presetRepository, &g_playlistScheduler,
                                   &g_liveProgramService);
 }
@@ -600,8 +623,12 @@ void setup() {
   startLog();
   loadSettings();
   g_clock.setTimezone(g_settings.clock.timezone);
+  const bool formatted = mountFileSystem(false);
   startPicture();
-  initializeFileSystem();
+  if (!formatted) {
+    mountFileSystem(true);
+  }
+  prepareContent();
   if (!onProbation) {
     watchLoop();  // Not earlier: the very first start formats the file system, which takes long.
   }
@@ -626,6 +653,7 @@ void loop() {
   tendNetwork(now);
   tendClock(now);
   judgeNewFirmware(now);
+  g_pictureMemory.tick(now);
   const unsigned long playlistDeltaMs = g_lastPlaylistTickMs == 0 ? 0 : now - g_lastPlaylistTickMs;
   g_lastPlaylistTickMs = now;
   g_playlistScheduler.syncWithRuntime(g_liveProgramService);

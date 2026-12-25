@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "live/Diagnostic.h"
+#include "live/PictureMemory.h"
 #include "live/PlaylistRepository.h"
 #include "live/PresetRepository.h"
 #include "live/runtime/LiveProgramService.h"
@@ -26,9 +27,11 @@ PlaylistApiResponse handleStartPlaylistRequest(
     const lamp::live::PlaylistRepository& playlistRepository,
     const lamp::live::PresetRepository& presetRepository,
     lamp::live::runtime::PlaylistScheduler& scheduler,
-    lamp::live::runtime::LiveProgramService& runtimeService, const std::string& playlistId,
+    lamp::live::runtime::LiveProgramService& runtimeService,
+    lamp::live::PictureMemory& pictureMemory, const std::string& playlistId,
     std::vector<lamp::live::Diagnostic>& diagnostics);
 PlaylistApiResponse handleStopPlaylistRequest(lamp::live::runtime::PlaylistScheduler& scheduler,
-                                              lamp::live::runtime::LiveProgramService& runtimeService);
+                                              lamp::live::runtime::LiveProgramService& runtimeService,
+                                              lamp::live::PictureMemory& pictureMemory);
 
 }  // namespace lamp::web

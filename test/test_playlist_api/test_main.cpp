@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 
+#include "live/PictureMemory.h"
 #include "live/PlaylistRepository.h"
 #include "live/PresetRepository.h"
 #include "live/runtime/LiveProgramService.h"
@@ -115,6 +116,7 @@ void test_playlist_api_helpers_create_update_delete_start_and_stop() {
   lamp::live::PlaylistRepository playlistRepository(fileStore);
   lamp::live::PresetRepository presetRepository(fileStore);
   lamp::live::runtime::LiveProgramService runtimeService;
+  lamp::live::PictureMemory pictureMemory(fileStore);
   lamp::live::runtime::PlaylistScheduler scheduler;
   std::vector<lamp::live::Diagnostic> diagnostics;
   TEST_ASSERT_TRUE(presetRepository.save(makePreset("warm")));
@@ -135,14 +137,15 @@ void test_playlist_api_helpers_create_update_delete_start_and_stop() {
                         static_cast<int>(updateResponse.body.find("\"name\":\"Late Evening\"")));
 
   const lamp::web::PlaylistApiResponse startResponse = lamp::web::handleStartPlaylistRequest(
-      playlistRepository, presetRepository, scheduler, runtimeService, "evening", diagnostics);
+      playlistRepository, presetRepository, scheduler, runtimeService, pictureMemory, "evening",
+      diagnostics);
   TEST_ASSERT_EQUAL_INT(200, startResponse.statusCode);
   TEST_ASSERT_NOT_EQUAL(-1,
                         static_cast<int>(startResponse.body.find("\"activePlaylistId\":\"evening\"")));
   TEST_ASSERT_TRUE(scheduler.state().active);
 
   const lamp::web::PlaylistApiResponse stopResponse =
-      lamp::web::handleStopPlaylistRequest(scheduler, runtimeService);
+      lamp::web::handleStopPlaylistRequest(scheduler, runtimeService, pictureMemory);
   TEST_ASSERT_EQUAL_INT(200, stopResponse.statusCode);
   TEST_ASSERT_NOT_EQUAL(-1, static_cast<int>(stopResponse.body.find("\"ok\":true")));
   TEST_ASSERT_FALSE(scheduler.state().active);
@@ -158,6 +161,7 @@ void test_playlist_api_reports_storage_unavailable_when_store_is_not_ready() {
   lamp::live::PlaylistRepository playlistRepository(fileStore);
   lamp::live::PresetRepository presetRepository(fileStore);
   lamp::live::runtime::LiveProgramService runtimeService;
+  lamp::live::PictureMemory pictureMemory(fileStore);
   lamp::live::runtime::PlaylistScheduler scheduler;
   std::vector<lamp::live::Diagnostic> diagnostics;
 
@@ -170,7 +174,7 @@ void test_playlist_api_reports_storage_unavailable_when_store_is_not_ready() {
   TEST_ASSERT_EQUAL_INT(503, lamp::web::handleDeletePlaylistRequest(playlistRepository, "evening").statusCode);
   TEST_ASSERT_EQUAL_INT(503, lamp::web::handleStartPlaylistRequest(
                                     playlistRepository, presetRepository, scheduler, runtimeService,
-                                    "evening", diagnostics)
+                                    pictureMemory, "evening", diagnostics)
                                     .statusCode);
 }
 

@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 
+#include "live/PictureMemory.h"
 #include "live/PresetRepository.h"
 #include "live/runtime/LiveProgramService.h"
 #include "storage/IFileStore.h"
@@ -144,6 +145,7 @@ void test_preset_api_helpers_update_activate_and_delete_presets() {
   MemoryFileStore fileStore;
   lamp::live::PresetRepository repository(fileStore);
   lamp::live::runtime::LiveProgramService runtimeService;
+  lamp::live::PictureMemory pictureMemory(fileStore);
 
   TEST_ASSERT_EQUAL_INT(
       200, lamp::web::handlePutPresetRequest(repository, "warm_waves",
@@ -158,7 +160,7 @@ void test_preset_api_helpers_update_activate_and_delete_presets() {
                         static_cast<int>(updateResponse.body.find("\"name\":\"Warmer Waves\"")));
 
   const lamp::web::PresetApiResponse activateResponse =
-      lamp::web::handleActivatePresetRequest(repository, runtimeService, "warm_waves");
+      lamp::web::handleActivatePresetRequest(repository, runtimeService, pictureMemory, "warm_waves");
   TEST_ASSERT_EQUAL_INT(200, activateResponse.statusCode);
   TEST_ASSERT_NOT_EQUAL(-1,
                         static_cast<int>(activateResponse.body.find("\"activePresetId\":\"warm_waves\"")));
@@ -179,6 +181,7 @@ void test_preset_api_reports_storage_unavailable_when_store_is_not_ready() {
   fileStore.ready = false;
   lamp::live::PresetRepository repository(fileStore);
   lamp::live::runtime::LiveProgramService runtimeService;
+  lamp::live::PictureMemory pictureMemory(fileStore);
 
   const lamp::web::PresetApiResponse putResponse =
       lamp::web::handlePutPresetRequest(repository, "warm_waves",
@@ -190,7 +193,9 @@ void test_preset_api_reports_storage_unavailable_when_store_is_not_ready() {
   TEST_ASSERT_EQUAL_INT(503, lamp::web::handleListPresetsRequest(repository).statusCode);
   TEST_ASSERT_EQUAL_INT(503, lamp::web::handleDeletePresetRequest(repository, "warm_waves").statusCode);
   TEST_ASSERT_EQUAL_INT(503,
-                        lamp::web::handleActivatePresetRequest(repository, runtimeService, "warm_waves").statusCode);
+                        lamp::web::handleActivatePresetRequest(repository, runtimeService, pictureMemory,
+                                                               "warm_waves")
+                            .statusCode);
 }
 
 }  // namespace

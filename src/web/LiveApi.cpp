@@ -46,6 +46,7 @@ LiveApiResponse handleLiveValidateRequest(lamp::live::runtime::LiveProgramServic
 }
 
 LiveApiResponse handleLiveRunRequest(lamp::live::runtime::LiveProgramService& runtimeService,
+                                     lamp::live::PictureMemory& pictureMemory,
                                      const std::string& body) {
   lamp::live::LiveRequest request;
   if (!lamp::live::parseLiveRequestJson(body, request)) {
@@ -55,6 +56,10 @@ LiveApiResponse handleLiveRunRequest(lamp::live::runtime::LiveProgramService& ru
   std::vector<lamp::live::Diagnostic> diagnostics;
   if (!runtimeService.runTemporary(request.source, diagnostics)) {
     return makeDiagnosticResponse(400, diagnostics);
+  }
+  // A lamp that was switched off comes back with the picture it had before that.
+  if (!runtimeService.isDark()) {
+    pictureMemory.choose({lamp::live::Picture::Kind::kSource, request.source});
   }
 
   return makeDiagnosticResponse(200, diagnostics);
