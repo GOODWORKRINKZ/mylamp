@@ -32,7 +32,7 @@ jobs:
         run: npm ci
 
       - name: Install PlatformIO
-        run: pip install platformio
+        run: pip install platformio==6.1.18
 
       - name: Run native tests
         run: pio test -e native-test
@@ -60,7 +60,7 @@ jobs:
         run: npm ci
 
       - name: Install PlatformIO
-        run: pip install platformio
+        run: pip install platformio==6.1.18
 
       - name: Build dev firmware
         env:
