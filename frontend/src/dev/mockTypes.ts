@@ -6,7 +6,13 @@ export type ScenarioId =
   | "ota-error"
   | "sensor-missing";
 
+export type PowerPayload = {
+  on: boolean;
+  offInSeconds: number;
+};
+
 export type StatusPayload = {
+  power: PowerPayload;
   version: string;
   channel: string;
   board: string;
