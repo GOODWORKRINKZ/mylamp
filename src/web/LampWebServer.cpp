@@ -139,9 +139,11 @@ void LampWebServer::setNetworkSavedCallback(std::function<void()> onNetworkSaved
 }
 
 void LampWebServer::setPresetServices(live::PresetRepository* repository,
-                                      live::runtime::LiveProgramService* runtimeService) {
+                                      live::runtime::LiveProgramService* runtimeService,
+                                      live::PictureMemory* pictureMemory) {
   presetRepository_ = repository;
   liveProgramService_ = runtimeService;
+  pictureMemory_ = pictureMemory;
 }
 
 void LampWebServer::setPlaylistServices(live::PlaylistRepository* playlistRepository,
@@ -476,13 +478,13 @@ void LampWebServer::handleLiveValidate() {
 }
 
 void LampWebServer::handleLiveRun() {
-  if (liveProgramService_ == nullptr) {
+  if (liveProgramService_ == nullptr || pictureMemory_ == nullptr) {
     server_.send(500, "application/json", "{\"error\":\"live runtime unavailable\"}");
     return;
   }
 
   const LiveApiResponse response =
-      handleLiveRunRequest(*liveProgramService_, server_.arg("plain").c_str());
+      handleLiveRunRequest(*liveProgramService_, *pictureMemory_, server_.arg("plain").c_str());
   server_.send(response.statusCode, "application/json", response.body.c_str());
 }
 
@@ -536,7 +538,7 @@ void LampWebServer::handlePresetByPath() {
   const std::string activateSuffix = "/activate";
   if (suffix.size() > activateSuffix.size() &&
       suffix.compare(suffix.size() - activateSuffix.size(), activateSuffix.size(), activateSuffix) == 0) {
-    if (liveProgramService_ == nullptr) {
+    if (liveProgramService_ == nullptr || pictureMemory_ == nullptr) {
       server_.send(500, "application/json", "{\"error\":\"live runtime unavailable\"}");
       return;
     }
@@ -544,7 +546,8 @@ void LampWebServer::handlePresetByPath() {
     const std::string presetId = suffix.substr(0, suffix.size() - activateSuffix.size());
     if (server_.method() == HTTP_POST) {
       sendPresetApiResponse(server_,
-                            handleActivatePresetRequest(*presetRepository_, *liveProgramService_, presetId));
+                            handleActivatePresetRequest(*presetRepository_, *liveProgramService_,
+                                                        *pictureMemory_, presetId));
       return;
     }
   } else {
@@ -568,14 +571,15 @@ void LampWebServer::handlePresetByPath() {
 
 void LampWebServer::handlePlaylistByPath() {
   if (playlistRepository_ == nullptr || presetRepository_ == nullptr || playlistScheduler_ == nullptr ||
-      liveProgramService_ == nullptr) {
+      liveProgramService_ == nullptr || pictureMemory_ == nullptr) {
     server_.send(500, "application/json", "{\"error\":\"playlist services unavailable\"}");
     return;
   }
 
   const std::string uri = server_.uri().c_str();
   if (uri == "/api/playlists/stop" && server_.method() == HTTP_POST) {
-    sendPlaylistApiResponse(server_, handleStopPlaylistRequest(*playlistScheduler_, *liveProgramService_));
+    sendPlaylistApiResponse(server_, handleStopPlaylistRequest(*playlistScheduler_,
+                                                               *liveProgramService_, *pictureMemory_));
     return;
   }
 
@@ -588,7 +592,8 @@ void LampWebServer::handlePlaylistByPath() {
       std::vector<lamp::live::Diagnostic> diagnostics;
       sendPlaylistApiResponse(server_, handleStartPlaylistRequest(
                                            *playlistRepository_, *presetRepository_, *playlistScheduler_,
-                                           *liveProgramService_, playlistId, diagnostics));
+                                           *liveProgramService_, *pictureMemory_, playlistId,
+                                           diagnostics));
       return;
     }
   } else {

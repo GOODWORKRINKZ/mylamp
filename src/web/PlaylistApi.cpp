@@ -148,7 +148,8 @@ PlaylistApiResponse handleStartPlaylistRequest(
     const lamp::live::PlaylistRepository& playlistRepository,
     const lamp::live::PresetRepository& presetRepository,
     lamp::live::runtime::PlaylistScheduler& scheduler,
-    lamp::live::runtime::LiveProgramService& runtimeService, const std::string& playlistId,
+    lamp::live::runtime::LiveProgramService& runtimeService,
+    lamp::live::PictureMemory& pictureMemory, const std::string& playlistId,
     std::vector<lamp::live::Diagnostic>& diagnostics) {
   if (!playlistRepository.isReady() || !presetRepository.isReady()) {
     return makeErrorResponse(503, "storage unavailable");
@@ -161,11 +162,18 @@ PlaylistApiResponse handleStartPlaylistRequest(
   if (!scheduler.start(playlist, presetRepository, runtimeService, diagnostics)) {
     return makeErrorResponse(400, "failed to start playlist");
   }
+  pictureMemory.choose({lamp::live::Picture::Kind::kPlaylist, playlistId});
   return makeJsonResponse(200, buildPlaylistStateJson(scheduler.state()));
 }
 
 PlaylistApiResponse handleStopPlaylistRequest(lamp::live::runtime::PlaylistScheduler& scheduler,
-                                              lamp::live::runtime::LiveProgramService& runtimeService) {
+                                              lamp::live::runtime::LiveProgramService& runtimeService,
+                                              lamp::live::PictureMemory& pictureMemory) {
+  if (scheduler.state().active) {
+    // The picture that happened to be on stays on.
+    pictureMemory.choose(
+        {lamp::live::Picture::Kind::kPreset, runtimeService.state().activePresetId});
+  }
   runtimeService.setAutoplayActive(false);
   scheduler.stop();
   return makeJsonResponse(200, "{\"ok\":true}");

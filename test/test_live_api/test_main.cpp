@@ -3,10 +3,34 @@
 #include <string>
 #include <vector>
 
+#include "live/PictureMemory.h"
 #include "live/runtime/LiveProgramService.h"
+#include "storage/IFileStore.h"
 #include "web/LiveApi.h"
 
 namespace {
+
+class NoFileStore : public lamp::storage::IFileStore {
+ public:
+  bool isReady() const override {
+    return false;
+  }
+  bool writeText(const std::string&, const std::string&) override {
+    return false;
+  }
+  bool readText(const std::string&, std::string&) const override {
+    return false;
+  }
+  bool remove(const std::string&) override {
+    return false;
+  }
+  std::vector<std::string> list(const std::string&) const override {
+    return {};
+  }
+};
+
+NoFileStore g_noFileStore;
+lamp::live::PictureMemory g_pictureMemory(g_noFileStore);
 
 const char* kValidSource =
     "effect \"dot\"\n"
@@ -66,7 +90,7 @@ void test_live_run_activates_program_for_valid_source() {
   lamp::live::runtime::LiveProgramService service;
 
   const lamp::web::LiveApiResponse response =
-      lamp::web::handleLiveRunRequest(service, std::string("{\"source\":\"") +
+      lamp::web::handleLiveRunRequest(service, g_pictureMemory, std::string("{\"source\":\"") +
                                                    "effect \\\"dot\\\"\\n"
                                                    "sprite dot {\\n"
                                                    "  bitmap \\\"\\\"\\\"\\n"
@@ -91,7 +115,7 @@ void test_live_run_activates_program_for_valid_source() {
 void test_live_run_rejects_invalid_json() {
   lamp::live::runtime::LiveProgramService service;
 
-  const lamp::web::LiveApiResponse response = lamp::web::handleLiveRunRequest(service, "{bad json}");
+  const lamp::web::LiveApiResponse response = lamp::web::handleLiveRunRequest(service, g_pictureMemory, "{bad json}");
 
   TEST_ASSERT_EQUAL_INT(400, response.statusCode);
   TEST_ASSERT_NOT_EQUAL(-1, static_cast<int>(response.body.find("Некорректный JSON запроса")));

@@ -167,7 +167,8 @@ PresetApiResponse handleDeletePresetRequest(lamp::live::PresetRepository& reposi
 
 PresetApiResponse handleActivatePresetRequest(
     const lamp::live::PresetRepository& repository,
-    lamp::live::runtime::LiveProgramService& runtimeService, const std::string& presetId) {
+    lamp::live::runtime::LiveProgramService& runtimeService,
+    lamp::live::PictureMemory& pictureMemory, const std::string& presetId) {
   if (!repository.isReady()) {
     return makeErrorResponse(503, "storage unavailable");
   }
@@ -182,6 +183,7 @@ PresetApiResponse handleActivatePresetRequest(
     return makeErrorResponse(400, "preset source failed to compile");
   }
 
+  pictureMemory.choose({lamp::live::Picture::Kind::kPreset, presetId});
   return makeJsonResponse(200, buildPresetActivationJson(runtimeService.state()));
 }
 

@@ -62,6 +62,10 @@ LiveProgramState LiveProgramService::state() const {
   return state_;
 }
 
+bool LiveProgramService::isDark() const {
+  return state_.active && activeProgram_.layers.empty() && !activeProgram_.clockConfig.enabled;
+}
+
 void LiveProgramService::restartEffectClock() {
   clockPending_ = true;
 }

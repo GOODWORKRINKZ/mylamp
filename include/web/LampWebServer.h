@@ -7,6 +7,7 @@
 
 #include "live/Diagnostic.h"
 #include "live/LiveRequestJson.h"
+#include "live/PictureMemory.h"
 #include "live/PlaylistRepository.h"
 #include "live/PresetRepository.h"
 #include "live/runtime/LiveProgramService.h"
@@ -47,7 +48,8 @@ class LampWebServer {
   // the lamp to try once more.
   void setNetworkSavedCallback(std::function<void()> onNetworkSaved);
   void setPresetServices(live::PresetRepository* repository,
-                         live::runtime::LiveProgramService* runtimeService);
+                         live::runtime::LiveProgramService* runtimeService,
+                         live::PictureMemory* pictureMemory);
   void setPlaylistServices(live::PlaylistRepository* playlistRepository,
                            live::PresetRepository* presetRepository,
                            live::runtime::PlaylistScheduler* scheduler,
@@ -110,6 +112,7 @@ class LampWebServer {
   live::PlaylistRepository* playlistRepository_ = nullptr;
   live::runtime::PlaylistScheduler* playlistScheduler_ = nullptr;
   live::runtime::LiveProgramService* liveProgramService_ = nullptr;
+  live::PictureMemory* pictureMemory_ = nullptr;
 };
 
 }  // namespace lamp::web
