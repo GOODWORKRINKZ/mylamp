@@ -4,6 +4,9 @@
 #include "network/ArduinoWiFiAdapter.h"
 #include "network/InternetLink.h"
 
+// Arduino core, WiFiGeneric.cpp: starts lwIP and the event loop. Without them the web server crashes.
+extern bool tcpipInit();
+
 // Replaces src/network/ArduinoWiFiAdapter.cpp and InternetLink.cpp: whatever network the lamp
 // raises or joins, it ends up on the one network card there is.
 
@@ -17,14 +20,18 @@ constexpr size_t kRadioBytes = 56 * 1024;
 std::atomic<bool> g_stationWanted{false};
 
 // Two firmwares that an update has to survive: EMULATOR_FALLS crashes at start, EMULATOR_DEAF
-// never gets on the network.
+// runs with its radio on and never hears a network.
 void switchRadioOn() {
 #if EMULATOR_FALLS
   abort();
-#elif !EMULATOR_DEAF
+#else
   static void* const radio = malloc(kRadioBytes);
   (void)radio;
+#if EMULATOR_DEAF
+  tcpipInit();
+#else
   emulator::plugInNetworkCard();
+#endif
 #endif
 }
 

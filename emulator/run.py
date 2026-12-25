@@ -7,6 +7,7 @@ python emulator/run.py --fresh   a new chip: the firmware just built and nothing
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -40,13 +41,14 @@ def make_chip():
     FUSES.write_bytes(fuses)
 
 
-def power_on():
+def start_qemu():
     return subprocess.Popen(
         [
             "qemu-system-riscv32",
             *("-M", "esp32c3"),
             *("-display", "none"),
-            *("-serial", f"file:{LOG}"),
+            "-no-reboot",
+            *("-chardev", f"file,id=log,path={LOG},append=on", "-serial", "chardev:log"),
             *("-monitor", "tcp:127.0.0.1:4444,server,nowait"),
             *("-drive", f"file={FLASH},if=mtd,format=raw"),
             *("-drive", f"file={FUSES},if=none,format=raw,id=fuses"),
@@ -57,10 +59,45 @@ def power_on():
     )
 
 
+class Lamp:
+    """A lamp that is on. Every restart of the chip is a new QEMU.
+
+    QEMU runs a translation of the firmware and does not notice when an update replaces what
+    was translated: after its own restart the chip would run pieces of the previous firmware.
+    """
+
+    def __init__(self):
+        LOG.write_bytes(b"")  # one log from power on to power off, whatever happens in between
+        self._lock = threading.Lock()
+        self._is_on = True
+        self._qemu = start_qemu()
+        self._keeper = threading.Thread(target=self._restart_with_the_chip, daemon=True)
+        self._keeper.start()
+
+    def _restart_with_the_chip(self):
+        while self._qemu.wait() == 0:
+            with self._lock:
+                if not self._is_on:
+                    return
+                self._qemu = start_qemu()
+
+    def wait(self):
+        """Returns only when QEMU itself fails."""
+        self._keeper.join()
+        return self._qemu.returncode
+
+    def power_off(self):
+        with self._lock:
+            self._is_on = False
+            self._qemu.kill()
+        self._keeper.join()
+
+
 if __name__ == "__main__":
     if "--fresh" in sys.argv[1:] or not FLASH.exists():
         make_chip()
+    lamp = Lamp()
     try:
-        sys.exit(power_on().wait())
+        sys.exit(lamp.wait())
     except KeyboardInterrupt:
-        pass
+        lamp.power_off()

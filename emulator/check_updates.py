@@ -17,7 +17,7 @@ import run
 LAMP = f"http://127.0.0.1:{run.PORT}"
 START_S = 60
 KEEP_S = 45  # the lamp keeps a new firmware after 30 s on the network
-GIVE_UP_S = 12 * 60  # and gives one up after 10 minutes without it
+PATIENCE_S = 10 * 60  # and gives one up after this long without it
 
 
 def build(name, *flags):
@@ -63,7 +63,7 @@ def starts():
     return run.LOG.read_bytes().count(b"rst:0x")
 
 
-def expect(what, version, seconds, started=1):
+def expect(what, version, seconds, started=1, no_sooner=0):
     """Waits for the lamp to be online with this version after exactly that many starts."""
     since = time.monotonic()
     while time.monotonic() - since < seconds:
@@ -71,6 +71,8 @@ def expect(what, version, seconds, started=1):
         online = now.get("networkLink") in ("online", "access-point")
         if online and now["version"].endswith("-" + version) and starts() == started:
             waited = time.monotonic() - since
+            if waited < no_sooner:
+                raise SystemExit(f"FAIL {what}: already after {waited:.0f} s, so for another reason")
             print(f"ok   {what}: {version}, starts {started}, took {waited:.0f} s", flush=True)
             return
         time.sleep(1)
@@ -84,7 +86,7 @@ def main():
     falls = build("falls", "-D EMULATOR_FALLS=1")
     deaf = build("deaf", "-D EMULATOR_DEAF=1")
 
-    lamp = run.power_on()
+    lamp = run.Lamp()
     try:
         expect("the lamp starts", "old", START_S)
         home = {"mode": "client", "clientSsid": "home", "clientPassword": "password"}
@@ -99,9 +101,8 @@ def main():
         assert upload(good) == 200
         expect("a good firmware starts", "good", START_S, started=2)
         time.sleep(KEEP_S)
-        lamp.kill()
-        lamp.wait()
-        lamp = run.power_on()
+        lamp.power_off()
+        lamp = run.Lamp()
         expect("it is there after the power was off", "good", START_S)
 
         # From here on every bad firmware costs two starts: its own and the one back.
@@ -110,12 +111,14 @@ def main():
         time.sleep(KEEP_S)
 
         assert upload(deaf) == 200
-        expect("so does one without a network", "good", GIVE_UP_S, started=5)
+        expect(
+            "so does one without a network", "good", PATIENCE_S + START_S, started=5, no_sooner=PATIENCE_S - 5
+        )
         link = status()["networkLink"]
         assert link == "online", f"the network settings are gone: {link}"
         print("ok   the network settings are still there", flush=True)
     finally:
-        lamp.kill()
+        lamp.power_off()
 
 
 if __name__ == "__main__":
