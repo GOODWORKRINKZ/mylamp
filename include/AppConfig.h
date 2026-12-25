@@ -64,4 +64,8 @@ static constexpr uint32_t kTargetFrameTimeUs = 16000;
 static constexpr uint32_t kMinFrameTimeUs = 8000;
 static constexpr uint32_t kFpsIntervalMs = 1000;
 
+// While the lamp is off: how often the panels are told so, and how long the loop rests.
+static constexpr uint32_t kDarkFrameIntervalMs = 1000;
+static constexpr uint32_t kDarkPauseMs = 5;
+
 }  // namespace lamp::config

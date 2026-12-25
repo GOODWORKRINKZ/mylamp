@@ -44,6 +44,7 @@ std::string buildStatusJson(const StatusSnapshot& snapshot) {
   appendText(fields, "updateState", snapshot.updateState);
   appendText(fields, "availableVersion", snapshot.availableVersion);
   appendText(fields, "updateError", snapshot.updateError);
+  appendRaw(fields, "power", buildPowerJson(snapshot.power));
   appendText(fields, "networkMode", snapshot.network.mode);
   appendText(fields, "networkStatus", snapshot.network.statusLine);
   appendText(fields, "networkLink", snapshot.network.link);

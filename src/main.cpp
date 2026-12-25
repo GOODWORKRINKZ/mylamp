@@ -11,8 +11,10 @@
 #include "MatrixLayout.h"
 #include "effects/AlternatingColumnsEffect.h"
 #include "effects/ClockOverlay.h"
+#include "effects/Crossfade.h"
 #include "effects/EffectContext.h"
 #include "effects/EffectRegistry.h"
+#include "effects/PowerSwitch.h"
 #include "effects/ProgressColumn.h"
 #include "effects/SolidColorEffect.h"
 #include "embedded_resources.h"
@@ -79,6 +81,8 @@ lamp::FrameBuffer g_frameBuffer(g_layout);
 lamp::effects::SolidColorEffect g_bootEffect(lamp::Rgb{40, 15, 0}, "boot-solid");
 lamp::effects::ClockOverlay g_clockOverlay;
 lamp::effects::EffectRegistry g_effectRegistry;
+lamp::effects::PowerSwitch g_power;
+lamp::effects::Crossfade g_crossfade;
 lamp::settings::AppSettings g_settings;
 lamp::settings::PreferencesSettingsBackend g_settingsBackend;
 lamp::storage::LittleFsFileStore g_fileStore(LittleFS);
@@ -117,11 +121,13 @@ unsigned long g_lastSensorRefreshMs = 0;
 unsigned long g_lastPlaylistTickMs = 0;
 unsigned long g_lastRenderMs = 0;
 unsigned long g_lastProgressMs = 0;
+unsigned long g_lastDarkFrameMs = 0;
 unsigned long g_lastWiFiTickMs = 0;
 unsigned long g_networkChangeRequestedMs = 0;
 bool g_networkChangeRequested = false;
 bool g_restartRequested = false;
 bool g_wasLiveActive = false;
+uint32_t g_shownRevision = 0;
 std::string g_liveErrorSummary;
 
 // Frame timing ring buffer for min/max/avg diagnostics.
@@ -187,6 +193,8 @@ void commitFrame() {
     const lamp::Rgb src = g_frameBuffer.pixelAtIndex(i);
     g_leds[i] = CRGB(src.r, src.g, src.b);
   }
+  FastLED.setBrightness(
+      g_power.dimmed(lamp::settings::normalizeBrightness(g_settings.display.brightness)));
   FastLED.show();
 }
 
@@ -206,7 +214,34 @@ void showUpdateProgress(size_t written, size_t total) {
 void renderFrame(unsigned long nowMs) {
   renderEffectPass(nowMs);
   renderOverlayPass(nowMs);
+  g_crossfade.blend(g_frameBuffer, nowMs);
   commitFrame();
+  g_lastDarkFrameMs = nowMs - lamp::config::kDarkFrameIntervalMs;  // The first one is due at once.
+}
+
+// The lamp is off and the processor is left to the network. The panels are told to stay dark
+// again and again: a stray pulse on the data line can light a pixel.
+void restInTheDark(unsigned long nowMs) {
+  g_fps = 0;
+  if (nowMs - g_lastDarkFrameMs >= lamp::config::kDarkFrameIntervalMs) {
+    g_lastDarkFrameMs = nowMs;
+    g_frameBuffer.clear();
+    commitFrame();
+  }
+  delay(lamp::config::kDarkPauseMs);
+}
+
+// Somebody has chosen another picture, or the playlist has moved on.
+void noticeNewPicture(unsigned long nowMs) {
+  const uint32_t revision = g_liveProgramService.revision();
+  if (revision == g_shownRevision) {
+    return;
+  }
+  g_shownRevision = revision;
+  if (!g_power.isOn() && !g_liveProgramService.isDark()) {
+    g_power.turnOn(nowMs);  // The playlist stands still while the lamp is off: somebody asked.
+  }
+  g_crossfade.start(g_frameBuffer, nowMs);
 }
 
 void countFrame(unsigned long nowMs) {
@@ -338,8 +373,21 @@ const char* describeResetReason() {
   }
 }
 
+// An empty picture is how the lamp was switched off before it had a switch.
+bool isShining() {
+  return g_power.isOn() && !g_liveProgramService.isDark();
+}
+
+lamp::web::PowerStatus buildPowerStatus() {
+  lamp::web::PowerStatus status;
+  status.on = isShining();
+  status.offInSeconds = (g_power.leftMs(millis()) + 999UL) / 1000UL;
+  return status;
+}
+
 lamp::web::StatusSnapshot buildStatusSnapshot() {
   lamp::web::StatusSnapshot snapshot;
+  snapshot.power = buildPowerStatus();
   snapshot.version = lamp::BuildInfo::version;
   snapshot.channel = lamp::BuildInfo::channel;
   snapshot.board = lamp::BuildInfo::board;
@@ -419,7 +467,6 @@ void saveAndApplySettings(const lamp::settings::AppSettings& settings) {
   if (!lamp::settings::saveSettingsIfReady(g_settings, g_settingsBackend)) {
     Serial.println("settings: save skipped because NVS backend is unavailable");
   }
-  FastLED.setBrightness(lamp::settings::normalizeBrightness(g_settings.display.brightness));
   g_clock.setTimezone(g_settings.clock.timezone);
 }
 
@@ -562,16 +609,40 @@ bool bringPictureBack() {
   return false;
 }
 
-// Before anything slow, so that the lamp lights up as soon as it gets power.
-void startPicture() {
-  FastLED.addLeds<WS2812B, lamp::config::kLedDataPin, GRB>(g_leds, lamp::config::kPixelCount);
-  FastLED.setBrightness(lamp::settings::normalizeBrightness(g_settings.display.brightness));
-  g_effectRegistry.add(g_bootEffect);
+void showRememberedPicture() {
   if (!bringPictureBack()) {
     std::vector<lamp::live::Diagnostic> diagnostics;
     g_liveProgramService.runTemporary(kFireplaceSource, diagnostics);
   }
+}
+
+// Before anything slow, so that the lamp lights up as soon as it gets power.
+void startPicture() {
+  FastLED.addLeds<WS2812B, lamp::config::kLedDataPin, GRB>(g_leds, lamp::config::kPixelCount);
+  g_effectRegistry.add(g_bootEffect);
+  showRememberedPicture();
+  g_shownRevision = g_liveProgramService.revision();
   renderFrame(0);
+}
+
+void applyPowerRequest(const lamp::web::PowerRequest& request) {
+  using Kind = lamp::web::PowerRequest::Kind;
+  const unsigned long nowMs = millis();
+  if (request.kind == Kind::kOff || (request.kind == Kind::kToggle && isShining())) {
+    g_power.turnOff(nowMs);
+    return;
+  }
+  if (request.kind == Kind::kOffIn) {
+    g_power.turnOffIn(request.minutes * 60UL * 1000UL, nowMs);
+    if (request.minutes == 0) {
+      return;  // The timer is called off, nothing else.
+    }
+  } else {
+    g_power.turnOn(nowMs);
+  }
+  if (g_liveProgramService.isDark()) {
+    showRememberedPicture();
+  }
 }
 
 void startLog() {
@@ -595,6 +666,7 @@ void connectWebServer() {
   g_webServer.setSettingsCallbacks(getCurrentSettings, saveAndApplySettings);
   g_webServer.setNetworkSavedCallback(requestNetworkChange);
   g_webServer.setFrameProvider(captureLogicalFrame);
+  g_webServer.setPowerCallbacks(buildPowerStatus, applyPowerRequest);
   g_firmwareWriter.setProgressCallback(showUpdateProgress);
   g_webServer.setUpdateCallbacks(checkForFirmwareUpdates, installFirmwareUpdate);
   g_webServer.setFirmwareUpload(&g_firmwareUpload, []() { g_restartRequested = true; });
@@ -656,12 +728,16 @@ void loop() {
   tendClock(now);
   judgeNewFirmware(now);
   g_pictureMemory.tick(now);
+  g_power.tick(now);
   const unsigned long playlistDeltaMs = g_lastPlaylistTickMs == 0 ? 0 : now - g_lastPlaylistTickMs;
   g_lastPlaylistTickMs = now;
   g_playlistScheduler.syncWithRuntime(g_liveProgramService);
-  std::vector<lamp::live::Diagnostic> playlistDiagnostics;
-  g_playlistScheduler.advance(static_cast<uint32_t>(playlistDeltaMs), g_presetRepository,
-                              g_liveProgramService, playlistDiagnostics);
+  if (g_power.isOn()) {
+    std::vector<lamp::live::Diagnostic> playlistDiagnostics;
+    g_playlistScheduler.advance(static_cast<uint32_t>(playlistDeltaMs), g_presetRepository,
+                                g_liveProgramService, playlistDiagnostics);
+  }
+  noticeNewPicture(now);
   if (now - g_lastSensorRefreshMs >= lamp::config::kSensorRefreshIntervalMs) {
     g_lastSensorRefreshMs = now;
     refreshSensorState();
@@ -672,6 +748,10 @@ void loop() {
     printHeartbeat(now);
   }
 #endif
+  if (g_power.isDark()) {
+    restInTheDark(now);
+    return;
+  }
   const unsigned long loopStart = micros();
   renderFrame(now);
   g_lastLoopUs = micros() - loopStart;
