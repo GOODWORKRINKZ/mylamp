@@ -38,8 +38,9 @@ jobs:
         working-directory: frontend
         run: npm ci
 
+      # Pinned on purpose: esptool 5 renamed the commands used below (merge_bin -> merge-bin).
       - name: Install PlatformIO
-        run: pip install platformio esptool
+        run: pip install platformio==6.1.18 esptool==4.8.1
 
       - name: Compute dev build version
         id: version
