@@ -1,7 +1,8 @@
 """Puts an emulated lamp through updates over the air. Takes about 20 minutes.
 
 A damaged file is refused. A good firmware stays, also after the power goes off and on. One
-that crashes at start or never gets on the network gives way to the firmware before it.
+that crashes at start, freezes at start or never gets on the network gives way to the
+firmware before it.
 """
 
 import json
@@ -17,6 +18,7 @@ import run
 LAMP = f"http://127.0.0.1:{run.PORT}"
 START_S = 60
 KEEP_S = 45  # the lamp keeps a new firmware after 30 s on the network
+WATCHDOG_S = 120  # restarts a lamp that froze
 PATIENCE_S = 10 * 60  # and gives one up after this long without it
 
 
@@ -84,6 +86,7 @@ def main():
     run.make_chip()
     good = build("good")
     falls = build("falls", "-D EMULATOR_FALLS=1")
+    freezes = build("freezes", "-D EMULATOR_FREEZES=1")
     deaf = build("deaf", "-D EMULATOR_DEAF=1")
 
     lamp = run.Lamp()
@@ -110,9 +113,15 @@ def main():
         expect("one that crashes gives way", "good", START_S, started=3)
         time.sleep(KEEP_S)
 
+        assert upload(freezes) == 200
+        expect(
+            "so does one that freezes", "good", WATCHDOG_S + START_S, started=5, no_sooner=WATCHDOG_S - 5
+        )
+        time.sleep(KEEP_S)
+
         assert upload(deaf) == 200
         expect(
-            "so does one without a network", "good", PATIENCE_S + START_S, started=5, no_sooner=PATIENCE_S - 5
+            "and one without a network", "good", PATIENCE_S + START_S, started=7, no_sooner=PATIENCE_S - 5
         )
         link = status()["networkLink"]
         assert link == "online", f"the network settings are gone: {link}"
