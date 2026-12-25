@@ -9,11 +9,13 @@ async function main() {
     scenarioOptions: '<option value="happy-path" selected>Happy Path</option>',
     starterSnippetList: '<li class="snippet-item">Snippet</li>',
     helpSections: '<section class="help-card">Help</section>',
+    powerControlMarkup: '<button id="power-button"></button>',
     networkModalMarkup: '<div id="network-modal" hidden></div>',
     firmwareModalMarkup: '<div id="firmware-modal" hidden></div>',
     clockModalMarkup: '<div id="clock-modal" hidden></div>',
   });
 
+  assert.match(html, /header-device-actions">\s*<button id="power-button"/, "the switch comes first");
   assert.match(html, /id="network-settings-button"/);
   assert.match(html, /aria-label="Настройка сети"/);
   assert.match(html, /title="Настройка сети"/);

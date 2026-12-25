@@ -180,6 +180,28 @@ async function testNetworkMoves(baseUrl) {
 }
 
 // The mock lamp learns the time at home, like the real one, and takes the same timezones.
+// The page is built against this stand-in, so it has to switch the way the lamp does.
+async function testPower(baseUrl) {
+  const headers = { "X-Dev-Scenario": "happy-path", "Content-Type": "application/x-www-form-urlencoded" };
+  const power = async (body) => requestJson(baseUrl, "/api/power", "POST", body, headers);
+  const status = async () => (await requestJson(baseUrl, "/api/status", "GET", null, headers)).payload;
+
+  assert.deepEqual((await power("on=0")).payload, { on: false, offInSeconds: 0 });
+  assert.deepEqual((await status()).power, { on: false, offInSeconds: 0 });
+  assert.equal((await power("on=toggle")).payload.on, true);
+
+  assert.equal((await power("offInMinutes=30")).payload.offInSeconds, 1800);
+  assert.deepEqual((await power("offInMinutes=0")).payload, { on: true, offInSeconds: 0 });
+  for (const nonsense of ["", "on=maybe", "offInMinutes=721", "on=1&offInMinutes=-5"]) {
+    assert.equal((await power(nonsense)).statusCode, 400, nonsense);
+  }
+
+  await power("on=0");
+  const { payload } = await requestJson(baseUrl, "/api/presets", "GET", null, headers);
+  await requestJson(baseUrl, `/api/presets/${payload.items[0].id}/activate`, "POST", null, headers);
+  assert.equal((await status()).power.on, true, "a chosen picture lights the lamp");
+}
+
 async function testClock(baseUrl) {
   const homely = await openScenario(baseUrl, "autoplay");
   const { payload: atHome } = await homely.ask("/api/time");
@@ -369,6 +391,7 @@ async function main() {
 
     await testNetworkMoves(baseUrl);
     await testClock(baseUrl);
+    await testPower(baseUrl);
   } finally {
     await cleanup();
   }

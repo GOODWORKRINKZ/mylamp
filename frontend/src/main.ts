@@ -7,6 +7,7 @@ import { setText } from "./ui/dom";
 import { installEditorKeys } from "./ui/editorKeys";
 import { FirmwarePanel, renderFirmwareModal } from "./ui/firmwarePanel";
 import { NetworkPanel, renderNetworkModal } from "./ui/networkPanel";
+import { PowerControl, renderPowerControl } from "./ui/powerControl";
 import { LampPreview, PREVIEW_FRAME_BYTES, type PreviewMode } from "./ui/preview";
 import { defaultScenarioId, isScenarioId, scenarioDefinitions } from "./dev/mockScenarios";
 import { renderShellMarkup } from "./ui/shellTemplate";
@@ -1102,6 +1103,7 @@ app.innerHTML = renderShellMarkup({
     .join(""),
   starterSnippetList: renderStarterSnippetList(),
   helpSections: renderHelpSections(),
+  powerControlMarkup: renderPowerControl(),
   networkModalMarkup: renderNetworkModal(),
   firmwareModalMarkup: renderFirmwareModal(),
   clockModalMarkup: renderClockModal(),
@@ -1114,6 +1116,15 @@ const panelOptions = {
   },
 };
 const networkPanel = new NetworkPanel(panelOptions);
+const powerControl = new PowerControl({
+  headers: buildApiHeaders,
+  onSwitched: () => {
+    void refreshStatus();
+  },
+  onFailure: () => {
+    setText("editor-status", "Не удалось переключить лампу: она не ответила.");
+  },
+});
 const clockPanel = new ClockPanel(panelOptions);
 const firmwarePanel = new FirmwarePanel(panelOptions);
 
@@ -1382,6 +1393,7 @@ function formatNumber(value: number | null, suffix: string): string {
 
 function renderStatus(status: StatusPayload): void {
   currentStatus = status;
+  powerControl.show(status.power);
   renderPerf(status);
   networkPanel.showStatus(status);
   clockPanel.showStatus(status);
@@ -1600,6 +1612,10 @@ function initPreview(): void {
 }
 
 function renderPerf(status: StatusPayload): void {
+  if (!status.power.on) {
+    setText("preview-perf", "лампа погашена");
+    return;
+  }
   if (typeof status.fps !== "number") {
     setText("preview-perf", "—");
     return;

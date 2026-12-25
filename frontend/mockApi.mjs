@@ -432,6 +432,7 @@ function createMockState(scenarioId) {
 
 function withDeviceDefaults(state, scenarioId) {
   state.display = { brightness: 32, maxBrightness: 96 };
+  state.power = { on: true, offAt: 0 };
   state.startedAt = Date.now() - uptimeAtFirstMs;
   state.silentRequests = 0;
   state.network = findNetworkPlace(scenarioId, state.networkSettings);
@@ -456,6 +457,33 @@ function restartWith(state, version) {
   state.startedAt = Date.now();
   state.clockCheckedAt = 0;
   state.silentRequests = silentRequestsOnRestart;
+}
+
+function reportPower({ power }) {
+  if (power.offAt > 0 && Date.now() >= power.offAt) {
+    Object.assign(power, { on: false, offAt: 0 });
+  }
+  return { on: power.on, offInSeconds: power.offAt > 0 ? Math.ceil((power.offAt - Date.now()) / 1000) : 0 };
+}
+
+// The rules of src/web/PowerApi.cpp. False: the lamp refuses.
+function switchPower({ power }, { on = "", offInMinutes = "" }) {
+  if (offInMinutes !== "") {
+    const minutes = /^\d{1,4}$/.test(offInMinutes) ? Number(offInMinutes) : NaN;
+    if (!(minutes <= 720)) {
+      return false;
+    }
+    if (minutes > 0 || power.offAt > 0) {
+      Object.assign(power, { on: true, offAt: minutes > 0 ? Date.now() + minutes * 60_000 : 0 });
+    }
+    return true;
+  }
+  const wanted = { 1: true, true: true, 0: false, false: false, toggle: !power.on }[on];
+  if (wanted === undefined) {
+    return false;
+  }
+  Object.assign(power, { on: wanted, offAt: 0 });
+  return true;
 }
 
 function getState(scenarioId) {
@@ -617,7 +645,16 @@ export async function handleApi(req, res) {
     res.statusCode = 200;
     res.setHeader("Content-Type", "application/octet-stream");
     res.setHeader("Cache-Control", "no-store");
-    res.end(buildMockFrame());
+    res.end(reportPower(state).on ? buildMockFrame() : Buffer.alloc(16 * 32 * 3));
+    return true;
+  }
+
+  if (pathname === "/api/power" && (method === "GET" || method === "POST")) {
+    if (method === "POST" && !switchPower(state, parseRequestBody(await readBody(req)))) {
+      sendJson(res, 400, { error: "on=1, on=0, on=toggle or offInMinutes=0..720 is required" });
+      return true;
+    }
+    sendJson(res, 200, reportPower(state));
     return true;
   }
 
@@ -642,7 +679,8 @@ export async function handleApi(req, res) {
     comeCloserToHome(state);
     const uptimeSeconds = Math.floor((Date.now() - state.startedAt) / 1000);
     const { currentTime, syncStatus } = reportClock(state);
-    sendJson(res, 200, { ...state.status, ...reportNetwork(state), currentTime, syncStatus, uptimeSeconds });
+    const power = reportPower(state);
+    sendJson(res, 200, { ...state.status, power, ...reportNetwork(state), currentTime, syncStatus, uptimeSeconds });
     return true;
   }
 
@@ -769,6 +807,7 @@ export async function handleApi(req, res) {
   if ((pathname === "/api/live/validate" || pathname === "/api/live/run") && method === "POST") {
     const response = buildDslResponse(scenarioId);
     if (pathname === "/api/live/run" && response.ok) {
+      state.power.on = true;
       state.status.liveErrorSummary = "";
     }
     sendJson(res, 200, response);
@@ -829,6 +868,7 @@ export async function handleApi(req, res) {
         sendJson(res, 404, { error: "preset not found" });
         return true;
       }
+      state.power.on = true;
       state.status.activePresetId = preset.id;
       state.status.activePresetName = preset.name;
       state.status.autoplayEnabled = false;
@@ -900,6 +940,7 @@ export async function handleApi(req, res) {
       const firstEntry = playlist.entries.find((entry) => entry.enabled);
       const preset = firstEntry ? findPreset(state, firstEntry.presetId) : undefined;
       if (preset) {
+        state.power.on = true;
         state.status.activePresetId = preset.id;
         state.status.activePresetName = preset.name;
       }

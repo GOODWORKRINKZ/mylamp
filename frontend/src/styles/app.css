@@ -978,6 +978,23 @@ h2 { font-size: 1rem; }
   touch-action: none;
 }
 
+/* ===== POWER ===== */
+.power-control { display: inline-flex; align-items: center; gap: 0.35rem; }
+.power-control__switch[aria-pressed="true"] { background: var(--accent); color: #fff7f1; }
+.power-control__timer {
+  height: 2.6rem;
+  max-width: 9.5rem;
+  padding: 0 0.7rem;
+  border-radius: 999px;
+  border: 1px solid rgba(214,85,47,0.18);
+  background: rgba(255,250,242,0.9);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+.power-control__timer--running { border-color: var(--accent); font-weight: 600; }
+
 /* ===== BRIGHTNESS ===== */
 .brightness-control {
   display: inline-flex;
@@ -1112,6 +1129,7 @@ h2 { font-size: 1rem; }
   }
 
   .brightness-control { height: 2.2rem; padding: 0 0.55rem; }
+  .power-control__timer { height: 2.2rem; max-width: 7.5rem; padding: 0 0.55rem; }
   .brightness-control__slider { width: 72px; }
   .icon-button { width: 2.2rem; height: 2.2rem; }
 
