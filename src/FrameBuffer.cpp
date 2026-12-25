@@ -66,6 +66,22 @@ uint16_t FrameBuffer::size() const {
   return static_cast<uint16_t>(pixels_.size());
 }
 
+const std::vector<Rgb>& FrameBuffer::pixels() const {
+  return pixels_;
+}
+
+void FrameBuffer::mix(const std::vector<Rgb>& other, uint8_t share) {
+  const uint16_t own = 255U - share;
+  const size_t count = other.size() < pixels_.size() ? other.size() : pixels_.size();
+  for (size_t index = 0; index < count; ++index) {
+    Rgb& pixel = pixels_[index];
+    const Rgb& top = other[index];
+    pixel.r = static_cast<uint8_t>((pixel.r * own + top.r * share) / 255U);
+    pixel.g = static_cast<uint8_t>((pixel.g * own + top.g * share) / 255U);
+    pixel.b = static_cast<uint8_t>((pixel.b * own + top.b * share) / 255U);
+  }
+}
+
 void FrameBuffer::fillRect(int16_t x, int16_t y, uint8_t w, uint8_t h, Rgb color) {
   for (uint8_t dy = 0; dy < h; ++dy) {
     for (uint8_t dx = 0; dx < w; ++dx) {

@@ -27,7 +27,7 @@ bool LiveProgramService::runTemporary(const std::string& source,
   state_.temporary = true;
   state_.autoplayActive = false;
   state_.activePresetId.clear();
-  restartEffectClock();
+  restart();
   return true;
 }
 
@@ -44,14 +44,14 @@ bool LiveProgramService::activatePreset(const lamp::live::PresetModel& preset,
   state_.active = true;
   state_.temporary = false;
   state_.activePresetId = preset.id;
-  restartEffectClock();
+  restart();
   return true;
 }
 
 void LiveProgramService::stop() {
   activeProgram_ = CompiledProgram{};
   state_ = LiveProgramState{};
-  restartEffectClock();
+  restart();
 }
 
 void LiveProgramService::setAutoplayActive(bool active) {
@@ -66,7 +66,12 @@ bool LiveProgramService::isDark() const {
   return state_.active && activeProgram_.layers.empty() && !activeProgram_.clockConfig.enabled;
 }
 
-void LiveProgramService::restartEffectClock() {
+uint32_t LiveProgramService::revision() const {
+  return revision_;
+}
+
+void LiveProgramService::restart() {
+  ++revision_;
   clockPending_ = true;
 }
 

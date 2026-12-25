@@ -5,6 +5,7 @@
 #include <string>
 
 #include "network/NetworkReport.h"
+#include "web/PowerApi.h"
 
 namespace lamp::web {
 
@@ -17,6 +18,7 @@ struct StatusSnapshot {
   std::string updateState;
   std::string availableVersion;
   std::string updateError;
+  PowerStatus power;
   network::NetworkReport network;
   std::string syncStatus;   // offline | asking | synced | no-answer
   std::string currentTime;  // "HH:MM:SS"; empty until the time is known

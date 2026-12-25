@@ -28,6 +28,10 @@ class FrameBuffer {
   Rgb getPixel(int16_t x, int16_t y) const;
   Rgb pixelAtIndex(uint16_t index) const;
   uint16_t size() const;
+  /// All pixels in the order of the data line, to be mixed into a later frame.
+  const std::vector<Rgb>& pixels() const;
+  /// Puts share/255 of `other` over what is left of this frame.
+  void mix(const std::vector<Rgb>& other, uint8_t share);
 
   // Shape primitives with horizontal wraparound.
   void fillRect(int16_t x, int16_t y, uint8_t w, uint8_t h, Rgb color);

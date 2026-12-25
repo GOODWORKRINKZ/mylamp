@@ -31,7 +31,10 @@ class LiveProgramService {
   void stop();
   void setAutoplayActive(bool active);
   LiveProgramState state() const;
-  // The running program draws nothing at all: that is how the lamp is switched off.
+  // Changes with every program that is started or stopped.
+  uint32_t revision() const;
+  // The running program draws nothing at all: that is how the lamp was switched off before it
+  // had a switch.
   bool isDark() const;
   bool render(const RuntimeContext& runtimeContext, lamp::FrameBuffer& frameBuffer,
               const void* clockOverlay = nullptr,
@@ -40,12 +43,13 @@ class LiveProgramService {
  private:
   bool compileSource(const std::string& source, CompiledProgram& program,
                      std::vector<lamp::live::Diagnostic>& diagnostics) const;
-  void restartEffectClock();
+  void restart();
 
   Compiler compiler_;
   Executor executor_;
   CompiledProgram activeProgram_;
   LiveProgramState state_;
+  uint32_t revision_ = 0;
   // `t` in the DSL counts from the moment the effect was (re)started, so every effect
   // can have an intro and float precision does not degrade with device uptime.
   mutable bool clockPending_ = true;

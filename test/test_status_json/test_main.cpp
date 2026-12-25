@@ -18,6 +18,7 @@ void test_status_json_contains_build_and_runtime_fields() {
   snapshot.updateState = "idle";
   snapshot.availableVersion = "";
   snapshot.updateError = "";
+  snapshot.power.offInSeconds = 90;
   snapshot.network.mode = "ap";
   snapshot.network.statusLine = "AP: MYLAMP";
   snapshot.syncStatus = "offline";
@@ -47,6 +48,7 @@ void test_status_json_contains_build_and_runtime_fields() {
   TEST_ASSERT_NOT_EQUAL(-1, static_cast<int>(json.find("\"updateState\":\"idle\"")));
   TEST_ASSERT_NOT_EQUAL(-1, static_cast<int>(json.find("\"availableVersion\":\"\"")));
   TEST_ASSERT_NOT_EQUAL(-1, static_cast<int>(json.find("\"updateError\":\"\"")));
+  TEST_ASSERT_NOT_EQUAL(-1, static_cast<int>(json.find("\"power\":{\"on\":true,\"offInSeconds\":90}")));
   TEST_ASSERT_NOT_EQUAL(-1, static_cast<int>(json.find("\"networkMode\":\"ap\"")));
   TEST_ASSERT_NOT_EQUAL(-1, static_cast<int>(json.find("\"syncStatus\":\"offline\"")));
   TEST_ASSERT_NOT_EQUAL(-1, static_cast<int>(json.find("\"currentTime\":\"\"")));

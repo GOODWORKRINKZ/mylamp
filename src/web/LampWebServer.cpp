@@ -175,6 +175,11 @@ void LampWebServer::setFrameProvider(FrameProvider provider) {
   frameProvider_ = provider;
 }
 
+void LampWebServer::setPowerCallbacks(PowerGetter getter, PowerSetter setter) {
+  getPower_ = getter;
+  setPower_ = setter;
+}
+
 void LampWebServer::registerRoutes() {
   server_.on("/", [this]() { handleRoot(); });
   server_.on("/favicon.svg", [this]() { handleFavicon(); });
@@ -187,6 +192,8 @@ void LampWebServer::registerRoutes() {
   server_.on("/api/settings/time", HTTP_POST, [this]() { handleUpdateTimeSettings(); });
   server_.on("/api/time", HTTP_GET, [this]() { handleTimeStatus(); });
   server_.on("/api/frame", HTTP_GET, [this]() { handleFrame(); });
+  server_.on("/api/power", HTTP_GET, [this]() { handleGetPower(); });
+  server_.on("/api/power", HTTP_POST, [this]() { handleSetPower(); });
   server_.on("/api/settings/display", HTTP_GET, [this]() { handleGetDisplaySettings(); });
   server_.on("/api/settings/display", HTTP_POST, [this]() { handleUpdateDisplaySettings(); });
   server_.on("/api/update/current", HTTP_GET, [this]() { handleCurrentUpdate(); });
@@ -327,6 +334,30 @@ void LampWebServer::handleFrame() {
   server_.sendHeader("Cache-Control", "no-store");
   server_.send_P(200, "application/octet-stream",
                  reinterpret_cast<const char*>(frameScratch_.data()), frameScratch_.size());
+}
+
+void LampWebServer::handleGetPower() {
+  if (!getPower_) {
+    server_.send(500, "application/json", "{\"error\":\"power unavailable\"}");
+    return;
+  }
+  server_.send(200, "application/json", buildPowerJson(getPower_()).c_str());
+}
+
+void LampWebServer::handleSetPower() {
+  if (!getPower_ || !setPower_) {
+    server_.send(500, "application/json", "{\"error\":\"power unavailable\"}");
+    return;
+  }
+  const PowerRequest request =
+      parsePowerRequest(server_.arg("on").c_str(), server_.arg("offInMinutes").c_str());
+  if (request.kind == PowerRequest::Kind::kInvalid) {
+    server_.send(400, "application/json",
+                 "{\"error\":\"on=1, on=0, on=toggle or offInMinutes=0..720 is required\"}");
+    return;
+  }
+  setPower_(request);
+  server_.send(200, "application/json", buildPowerJson(getPower_()).c_str());
 }
 
 void LampWebServer::handleGetDisplaySettings() {

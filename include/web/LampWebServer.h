@@ -19,6 +19,7 @@
 #include "web/LiveApi.h"
 #include "web/NetworkSettingsJson.h"
 #include "web/PlaylistApi.h"
+#include "web/PowerApi.h"
 #include "web/PresetApi.h"
 #include "web/StatusJsonBuilder.h"
 #include "web/TimeSettingsJson.h"
@@ -37,6 +38,8 @@ class LampWebServer {
   // Fills `out` with the current logical frame: 16 rows (height) × 32 columns (around the
   // cylinder) × RGB, row-major. Used by the browser preview.
   using FrameProvider = std::function<void(std::vector<uint8_t>& out)>;
+  using PowerGetter = std::function<PowerStatus()>;
+  using PowerSetter = std::function<void(const PowerRequest&)>;
 
   LampWebServer();
 
@@ -60,6 +63,7 @@ class LampWebServer {
   void setFirmwareUpload(update::IFirmwareUpload* upload, std::function<void()> onInstalled);
   void setTimeStatusCallback(TimeStatusGetter getter);
   void setFrameProvider(FrameProvider provider);
+  void setPowerCallbacks(PowerGetter getter, PowerSetter setter);
 
  private:
   void registerRoutes();
@@ -75,6 +79,8 @@ class LampWebServer {
   void handleUpdateTimeSettings();
   void handleTimeStatus();
   void handleFrame();
+  void handleGetPower();
+  void handleSetPower();
   void handleGetDisplaySettings();
   void handleUpdateDisplaySettings();
   void handleGetUpdateSettings();
@@ -107,6 +113,8 @@ class LampWebServer {
   std::string firmwareUploadError_;
   TimeStatusGetter timeStatusGetter_;
   FrameProvider frameProvider_;
+  PowerGetter getPower_;
+  PowerSetter setPower_;
   std::vector<uint8_t> frameScratch_;
   live::PresetRepository* presetRepository_ = nullptr;
   live::PlaylistRepository* playlistRepository_ = nullptr;

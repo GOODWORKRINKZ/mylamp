@@ -123,6 +123,24 @@ void test_manual_run_stops_autoplay_immediately() {
   TEST_ASSERT_TRUE(state.temporary);
 }
 
+void test_every_new_picture_is_noticed_and_a_faulty_one_is_not() {
+  lamp::live::runtime::LiveProgramService service;
+  std::vector<lamp::live::Diagnostic> diagnostics;
+  const uint32_t atStart = service.revision();
+
+  TEST_ASSERT_TRUE(service.runTemporary(kSimpleSource, diagnostics));
+  const uint32_t first = service.revision();
+  TEST_ASSERT_TRUE(first != atStart);
+  TEST_ASSERT_TRUE(service.runTemporary(kSimpleSource, diagnostics));
+  const uint32_t again = service.revision();
+  TEST_ASSERT_TRUE(again != first);
+
+  TEST_ASSERT_FALSE(service.runTemporary("not a program", diagnostics));
+  TEST_ASSERT_EQUAL_UINT32(again, service.revision());
+  service.stop();
+  TEST_ASSERT_TRUE(service.revision() != again);
+}
+
 void test_clock_waits_for_the_time_and_its_second_line_for_a_sensor() {
   lamp::live::runtime::LiveProgramService service;
   std::vector<lamp::live::Diagnostic> diagnostics;
@@ -160,6 +178,7 @@ int main(int argc, char** argv) {
   RUN_TEST(test_activate_preset_sets_active_preset_state);
   RUN_TEST(test_stop_program_clears_active_state_and_rendering);
   RUN_TEST(test_manual_run_stops_autoplay_immediately);
+  RUN_TEST(test_every_new_picture_is_noticed_and_a_faulty_one_is_not);
   RUN_TEST(test_clock_waits_for_the_time_and_its_second_line_for_a_sensor);
   return UNITY_END();
 }
