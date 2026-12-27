@@ -1,5 +1,7 @@
 #include <unity.h>
 
+#include <cstdlib>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -10,6 +12,22 @@
 #include "live/PresetModel.h"
 #include "live/runtime/LiveProgramService.h"
 #include "live/runtime/RuntimeContext.h"
+
+// The heap of the lamp: `g_refusals` more requests find no room, and then there is some again.
+static int g_refusals = 0;
+
+void* operator new(size_t size) {
+  while (true) {
+    void* memory = g_refusals == 0 ? std::malloc(size == 0 ? 1 : size) : nullptr;
+    if (memory != nullptr) return memory;
+    if (g_refusals > 0) --g_refusals;
+    const std::new_handler handler = std::get_new_handler();
+    if (handler == nullptr) std::abort();
+    handler();
+  }
+}
+void operator delete(void* memory) noexcept { std::free(memory); }
+void operator delete(void* memory, size_t) noexcept { std::free(memory); }
 
 namespace {
 
@@ -168,6 +186,28 @@ void test_clock_waits_for_the_time_and_its_second_line_for_a_sensor() {
   TEST_ASSERT_GREATER_THAN_UINT16(20U, litInRows(withSensor, 8, 12));
 }
 
+void test_picture_on_the_lamp_gives_its_memory_to_the_new_one() {
+  lamp::live::runtime::LiveProgramService service;
+  std::vector<lamp::live::Diagnostic> diagnostics;
+  TEST_ASSERT_TRUE(service.runTemporary(kSimpleSource, diagnostics));
+  const uint32_t shown = service.revision();
+  const std::string good = kSimpleSource;
+  const std::string faulty = "effect \"x\"\nlayer l {\n  use nothing\n}\n";
+
+  g_refusals = 1;
+  TEST_ASSERT_TRUE(service.runTemporary(good, diagnostics));
+  TEST_ASSERT_TRUE(service.state().active);
+  TEST_ASSERT_NOT_EQUAL(shown, service.revision());
+  TEST_ASSERT_EQUAL_UINT8(200U, renderPixel(service, 1U, 2U).r);
+
+  // The new one is faulty, and the old one is gone already: the lamp is without a picture.
+  g_refusals = 1;
+  TEST_ASSERT_FALSE(service.runTemporary(faulty, diagnostics));
+  TEST_ASSERT_EQUAL_UINT32(1U, static_cast<uint32_t>(diagnostics.size()));
+  TEST_ASSERT_FALSE(service.state().active);
+  TEST_ASSERT_EQUAL_INT(0, g_refusals);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -180,5 +220,6 @@ int main(int argc, char** argv) {
   RUN_TEST(test_manual_run_stops_autoplay_immediately);
   RUN_TEST(test_every_new_picture_is_noticed_and_a_faulty_one_is_not);
   RUN_TEST(test_clock_waits_for_the_time_and_its_second_line_for_a_sensor);
+  RUN_TEST(test_picture_on_the_lamp_gives_its_memory_to_the_new_one);
   return UNITY_END();
 }

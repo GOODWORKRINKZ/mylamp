@@ -1,12 +1,30 @@
 #include "live/runtime/LiveProgramService.h"
 
+#include <cstdlib>
+#include <new>
+
 #include "effects/ClockOverlay.h"
 #include "live/dsl/Parser.h"
 
 namespace lamp::live::runtime {
 
+namespace {
+
+// Compiling is the hungriest thing the lamp does, and in a firmware without exceptions an
+// allocation that fails is std::abort() and a restart. Before that the picture on the lamp
+// gives its memory to the one being compiled.
+CompiledProgram* g_onTheLamp = nullptr;
+
+void giveUpThePicture() {
+  if (g_onTheLamp == nullptr) std::abort();
+  *g_onTheLamp = CompiledProgram{};
+  g_onTheLamp = nullptr;
+}
+
+}  // namespace
+
 bool LiveProgramService::validateSource(const std::string& source,
-                                        std::vector<lamp::live::Diagnostic>& diagnostics) const {
+                                        std::vector<lamp::live::Diagnostic>& diagnostics) {
   diagnostics.clear();
 
   CompiledProgram program;
@@ -102,13 +120,16 @@ bool LiveProgramService::render(const RuntimeContext& runtimeContext,
 }
 
 bool LiveProgramService::compileSource(const std::string& source, CompiledProgram& program,
-                                       std::vector<lamp::live::Diagnostic>& diagnostics) const {
+                                       std::vector<lamp::live::Diagnostic>& diagnostics) {
+  g_onTheLamp = &activeProgram_;
+  const std::new_handler before = std::set_new_handler(giveUpThePicture);
   lamp::live::dsl::Program parsedProgram;
-  if (!lamp::live::dsl::parseProgram(source, parsedProgram, diagnostics)) {
-    return false;
-  }
-
-  return compiler_.compile(parsedProgram, program, diagnostics);
+  const bool compiled = lamp::live::dsl::parseProgram(source, parsedProgram, diagnostics) &&
+                        compiler_.compile(parsedProgram, program, diagnostics);
+  std::set_new_handler(before);
+  if (g_onTheLamp == nullptr) stop();  // there is no picture on the lamp any more
+  g_onTheLamp = nullptr;
+  return compiled;
 }
 
 }  // namespace lamp::live::runtime

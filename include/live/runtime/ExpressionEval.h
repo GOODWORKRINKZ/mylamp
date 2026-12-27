@@ -47,6 +47,7 @@ struct PixelContext {
   float y = 0.0f;   // DSL y: 0..15 along the height
   float nx = 0.0f;  // x / 32  (periodic-friendly)
   float ny = 0.0f;  // y / 15
+  float loop = 0.0f;  // the variable of `for` on this pass
 };
 
 namespace detail {
@@ -247,6 +248,8 @@ inline float evaluateOp(const ExpressionNode& node, const float* values, const P
       return context.nx;
     case ExpressionOp::kCoordNy:
       return context.ny;
+    case ExpressionOp::kLoop:
+      return context.loop;
     case ExpressionOp::kAdd:
       return child(0) + child(1);
     case ExpressionOp::kSubtract:
@@ -376,6 +379,7 @@ struct FixedPixelContext {
   Fixed y = 0;
   Fixed nx = 0;
   Fixed ny = 0;
+  Fixed loop = 0;
 };
 
 inline Fixed saturateFixed(int64_t value) {
@@ -676,6 +680,8 @@ inline Fixed evaluateOpFixed(const ExpressionNode& node, const Fixed* values, co
       return context.nx;
     case ExpressionOp::kCoordNy:
       return context.ny;
+    case ExpressionOp::kLoop:
+      return context.loop;
     case ExpressionOp::kAdd:
       return addFixed(child(0), child(1));
     case ExpressionOp::kSubtract:
@@ -787,6 +793,8 @@ inline uint8_t leafDependencies(ExpressionOp op) {
       return kDepY;
     case ExpressionOp::kRandom:
       return kDepRandom;
+    case ExpressionOp::kLoop:
+      return kDepLoop;
     default:
       return kDepNone;
   }
@@ -795,7 +803,7 @@ inline uint8_t leafDependencies(ExpressionOp op) {
 // Leaves whose value is not known at compile time.
 inline bool isContextLeaf(ExpressionOp op) {
   return op == ExpressionOp::kTime || op == ExpressionOp::kDeltaTime || op == ExpressionOp::kTemperature ||
-         op == ExpressionOp::kHumidity || isPixelLeaf(op) || isRandomOp(op);
+         op == ExpressionOp::kHumidity || op == ExpressionOp::kLoop || isPixelLeaf(op) || isRandomOp(op);
 }
 
 }  // namespace lamp::live::runtime

@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+#include "FrameBuffer.h"
+
 namespace lamp::live::runtime {
 
 enum class ExpressionOp : uint8_t {
@@ -18,6 +20,7 @@ enum class ExpressionOp : uint8_t {
   kCoordY,
   kCoordNx,
   kCoordNy,
+  kLoop,  // the variable of `for`
   // Arithmetic
   kAdd,
   kSubtract,
@@ -59,7 +62,12 @@ enum class ExpressionOp : uint8_t {
   kIf,
 };
 
-static constexpr int16_t kMaxUnrolledLayers = 64;
+// What a program may cost. Memory: the lamp has some 140 KB free, the picture on it and the
+// one being compiled live side by side, and an allocation that fails restarts the lamp.
+// Time: every node is evaluated and every layer is drawn on every frame.
+static constexpr int16_t kMaxDrawnLayers = 128;  // a layer inside `for` counts once per pass
+static constexpr size_t kMaxExpressionNodes = 1024;
+static constexpr size_t kMaxSpriteCells = 16384;  // 32 pictures over the whole lamp
 
 // What a node's value depends on besides frame-level state (t, sensors, ...).
 enum : uint8_t {
@@ -67,6 +75,8 @@ enum : uint8_t {
   kDepX = 1,       // x / nx
   kDepY = 2,       // y / ny
   kDepRandom = 4,  // random() — different for every evaluation
+  kDepLoop = 8,    // the variable of `for` — different on every pass
+  kDepPixel = kDepX | kDepY | kDepRandom,
 };
 
 struct ExpressionNode {
@@ -122,27 +132,36 @@ struct CompiledColor {
   int16_t channels[3] = {-1, -1, -1};
 };
 
-struct CompiledSpritePixel {
-  int16_t x = 0;
-  int16_t y = 0;
-  uint8_t pr = 0;
-  uint8_t pg = 0;
-  uint8_t pb = 0;
-  bool hasPixelColor = false;
+// What one byte of a sprite says: nothing here, the colour of the layer, or a colour of
+// the sprite's own palette, counted from kFirstPaletteCell.
+enum : uint8_t {
+  kEmptyCell = 0,
+  kLayerColorCell = 1,
+  kFirstPaletteCell = 2,
 };
 
 struct CompiledSprite {
   std::string name;
   int16_t width = 0;
   int16_t height = 0;
-  std::vector<CompiledSpritePixel> pixels;
-  std::vector<std::vector<CompiledSpritePixel>> frames;
-  bool hasPalette = false;
+  int16_t frameCount = 1;
+  // Row by row, frame after frame: width × height bytes in each.
+  std::vector<uint8_t> cells;
+  std::vector<lamp::Rgb> palette;
+
+  const uint8_t* frame(int index) const {
+    return cells.data() + static_cast<size_t>(index) * static_cast<size_t>(width) * static_cast<size_t>(height);
+  }
 };
 
 struct CompiledLayer {
   std::string name;
   uint16_t spriteIndex = 0;
+  // A layer inside `for` is kept once and drawn `passes` times; the variable of the loop is
+  // loopStart + pass × loopStep.
+  int16_t passes = 1;
+  int32_t loopStart = 0;
+  int32_t loopStep = 0;
   CompiledColor color;
   int16_t xExpression = -1;
   int16_t yExpression = -1;
@@ -153,7 +172,11 @@ struct CompiledLayer {
   int16_t frameExpression = -1;
   int16_t zExpression = -1;
   int16_t alphaExpression = -1;
-  bool smooth = false;
+  int16_t smoothExpression = -1;
+  // Nodes (ascending) with a new value on every pass of the loop: those that decide whether
+  // and in what order the pass is drawn, and those that the drawing reads.
+  std::vector<int16_t> orderNodes;
+  std::vector<int16_t> passNodes;
   // Expression nodes (ascending) feeding color/alpha that depend on the shaded pixel:
   // xNodes depend on x only, yNodes on y only, pixelNodes on both (or on random()).
   // All three are empty when the layer color/alpha are uniform across the sprite.

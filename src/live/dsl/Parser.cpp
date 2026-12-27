@@ -21,27 +21,20 @@ lamp::live::Diagnostic makeDiagnostic(uint32_t line, uint32_t column,
 
 class ParserState {
  public:
-  explicit ParserState(const std::vector<Token>& tokens) : tokens_(tokens) {}
+  explicit ParserState(const std::string& source) : lexer_(source) { readStatement(); }
 
-  const Token& current() const {
-    if (index_ >= tokens_.size()) {
-      static const Token kEof = [] {
-        Token token;
-        token.type = TokenType::kEof;
-        return token;
-      }();
-      return kEof;
-    }
-    return tokens_[index_];
-  }
+  const Token& current() const { return tokens_[index_]; }
 
   bool match(TokenType type) {
     if (current().type != type) {
       return false;
     }
-    if (index_ < tokens_.size()) ++index_;
+    if (++index_ == tokens_.size()) readStatement();
     return true;
   }
+
+  // Why the text could not be read to the end; empty while it can.
+  const std::vector<lamp::live::Diagnostic>& fault() const { return fault_; }
 
   bool expect(TokenType type, const std::string& message,
               std::vector<lamp::live::Diagnostic>& diagnostics) {
@@ -54,8 +47,17 @@ class ParserState {
   }
 
  private:
-  const std::vector<Token>& tokens_;
+  void readStatement() {
+    index_ = 0;
+    if (fault_.empty() && lexer_.next(tokens_, fault_)) return;
+    tokens_.assign(1, Token{});
+    tokens_[0].type = TokenType::kEof;
+  }
+
+  Lexer lexer_;
+  std::vector<Token> tokens_;  // of one statement, never empty
   size_t index_ = 0;
+  std::vector<lamp::live::Diagnostic> fault_;
 };
 
 void skipNewlines(ParserState& state) {
@@ -568,17 +570,8 @@ bool parseCanvasBlock(ParserState& state, Program& program,
   return true;
 }
 
-}  // namespace
-
-bool parseProgram(const std::string& source, Program& program,
-                  std::vector<lamp::live::Diagnostic>& diagnostics) {
-  Lexer lexer;
-  std::vector<Token> tokens;
-  if (!lexer.tokenize(source, tokens, diagnostics)) {
-    return false;
-  }
-
-  ParserState state(tokens);
+bool parseStatements(ParserState& state, Program& program,
+                     std::vector<lamp::live::Diagnostic>& diagnostics) {
   skipNewlines(state);
 
   if (state.current().type != TokenType::kKeywordEffect) {
@@ -644,6 +637,21 @@ bool parseProgram(const std::string& source, Program& program,
 
   program = std::move(parsedProgram);
   return true;
+}
+
+}  // namespace
+
+bool parseProgram(const std::string& source, Program& program,
+                  std::vector<lamp::live::Diagnostic>& diagnostics) {
+  ParserState state(source);
+  const size_t told = diagnostics.size();
+  const bool parsed = parseStatements(state, program, diagnostics);
+  if (state.fault().empty()) return parsed;
+
+  // To the parser the text ended where it could not be read: what it said then is no news.
+  diagnostics.resize(told);
+  diagnostics.insert(diagnostics.end(), state.fault().begin(), state.fault().end());
+  return false;
 }
 
 }  // namespace lamp::live::dsl

@@ -2,6 +2,8 @@
 
 #include <ArduinoJson.h>
 
+#include <utility>
+
 #include "web/JsonText.h"
 
 namespace lamp::live {
@@ -38,7 +40,7 @@ bool parseLiveRequestJson(const std::string& json, LiveRequest& request) {
     parsed.presetName = root["presetName"].as<const char*>();
   }
 
-  request = parsed;
+  request = std::move(parsed);
   return true;
 }
 

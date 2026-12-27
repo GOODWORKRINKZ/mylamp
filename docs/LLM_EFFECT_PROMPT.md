@@ -36,7 +36,7 @@
 - sprite <name> palette <paletteName> { bitmap """ ... """ }
 - text <name> "<строка>"              (A-Z, А-Я, 0-9, пробел, ! . , : - + ?)
 - layer <name> { ... }
-- for k = 0; k < N; k = k + 1 { layer ... }   (границы — целые, внутри только layer, всего не больше 64 слоёв)
+- for k = 0; k < N; k = k + 1 { layer ... }   (границы — целые, внутри только layer, всего рисуется не больше 128 слоёв)
 - canvas { fade = <0..1> }             (хвосты: кадр не очищается, а гасится)
 - clock { enabled = 0|1  z = <expr>  alpha = <expr>  blend = <mode> }
 - // комментарии до конца строки

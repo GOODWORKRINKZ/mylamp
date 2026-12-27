@@ -98,6 +98,8 @@ class LampWebServer {
   void handlePutPreset();
   void handlePresetByPath();
   void handlePlaylistByPath();
+  // Copies the body of the request out; false after answering that it is too long.
+  bool takeBody(std::string& body);
   void sendEmbeddedAsset(const EmbeddedAsset& asset);
 
   WebServer server_;
