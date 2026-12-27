@@ -1472,13 +1472,17 @@ function renderStatus(status: StatusPayload): void {
   clockPanel.showStatus(status);
   firmwarePanel.showHealth(status);
   setText("statusbar-build", `${status.version} · ${status.channel}`);
-  setText("statusbar-preset", status.activePresetName || status.activePresetId || "Пусто");
+  const fromTheNetwork = status.streaming ? "Приходит по сети" : "";
+  setText("statusbar-preset", fromTheNetwork || status.activePresetName || status.activePresetId || "Пусто");
   setText("statusbar-autoplay", status.autoplayEnabled ? "Вкл" : "Выкл");
   setText("statusbar-playlist", getPlaylistNameById(status.activePlaylistId) || "Нет");
   setText("statusbar-sensor", status.sensorStatus || "-");
   setText("statusbar-temp", formatNumber(status.temperatureC, " °C"));
   setText("statusbar-humidity", formatNumber(status.humidityPercent, " %"));
-  setText("runtime-preset", status.activePresetName || status.activePresetId || "Пока ничего не выбрано");
+  setText(
+    "runtime-preset",
+    fromTheNetwork || status.activePresetName || status.activePresetId || "Пока ничего не выбрано",
+  );
   setText("runtime-autoplay", status.autoplayEnabled ? "Включено" : "Выключено");
   setText("runtime-playlist", getPlaylistNameById(status.activePlaylistId) || "Очередь пока не включена");
   setText("runtime-effect", status.activeEffect || "- ");

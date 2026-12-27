@@ -32,6 +32,7 @@ export type StatusPayload = {
   activePresetId: string;
   activePresetName: string;
   autoplayEnabled: boolean;
+  streaming?: boolean;
   activePlaylistId: string;
   liveErrorSummary: string;
   uptimeSeconds: number;
