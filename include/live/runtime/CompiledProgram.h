@@ -162,6 +162,8 @@ struct CompiledLayer {
   int16_t passes = 1;
   int32_t loopStart = 0;
   int32_t loopStep = 0;
+  // The first layer of a loop: how many of them there are. They are drawn together, pass by pass.
+  uint16_t loopLayers = 1;
   CompiledColor color;
   int16_t xExpression = -1;
   int16_t yExpression = -1;

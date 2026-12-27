@@ -430,6 +430,7 @@ bool parseForLoop(ParserState& state, Program& program, uint32_t forLine,
   forLoop.stepExpression = negativeStep ? "-" + stepExpr.text : stepExpr.text;
   forLoop.comparisonOperator = compOp;
   forLoop.line = forLine;
+  forLoop.layersBefore = program.layers.size();
 
   skipNewlines(state);
   while (state.current().type == TokenType::kKeywordLayer) {

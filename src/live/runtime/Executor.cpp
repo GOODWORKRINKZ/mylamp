@@ -245,17 +245,21 @@ void Executor::render(const CompiledProgram& program, const ExecutionContext& co
   RenderItem items[kMaxDrawnLayers + 1];
   size_t itemCount = 0;
 
-  for (size_t i = 0; i < program.layers.size(); ++i) {
-    const CompiledLayer& layer = program.layers[i];
-    if (layer.spriteIndex >= program.sprites.size()) continue;
-    for (int16_t pass = 0; pass < layer.passes && itemCount < static_cast<size_t>(kMaxDrawnLayers); ++pass) {
-      startPass(layer, pass, layer.orderNodes);
-      if (valueAt(values_, layer.visibleExpression, 1.0f) <= 0.0f) continue;
-      items[itemCount].z = valueAt(values_, layer.zExpression, 0.0f);
-      items[itemCount].layerIndex = static_cast<uint16_t>(i);
-      items[itemCount].pass = pass;
-      items[itemCount].isClock = false;
-      ++itemCount;
+  const auto collect = [&](size_t index, int16_t pass) {
+    const CompiledLayer& layer = program.layers[index];
+    if (layer.spriteIndex >= program.sprites.size() || itemCount >= static_cast<size_t>(kMaxDrawnLayers)) return;
+    startPass(layer, pass, layer.orderNodes);
+    if (valueAt(values_, layer.visibleExpression, 1.0f) <= 0.0f) return;
+    items[itemCount].z = valueAt(values_, layer.zExpression, 0.0f);
+    items[itemCount].layerIndex = static_cast<uint16_t>(index);
+    items[itemCount].pass = pass;
+    items[itemCount].isClock = false;
+    ++itemCount;
+  };
+  for (size_t first = 0; first < program.layers.size(); first += program.layers[first].loopLayers) {
+    const CompiledLayer& head = program.layers[first];
+    for (int16_t pass = 0; pass < head.passes; ++pass) {
+      for (size_t index = first; index < first + head.loopLayers; ++index) collect(index, pass);
     }
   }
 

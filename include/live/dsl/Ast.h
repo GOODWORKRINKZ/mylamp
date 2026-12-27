@@ -69,6 +69,7 @@ struct ForLoopStatement {
   std::string stepExpression;
   std::string comparisonOperator;
   uint32_t line = 0;
+  size_t layersBefore = 0;  // layers written above the loop: they are drawn under it
   std::vector<LayerDeclaration> body;
 };
 

@@ -1064,9 +1064,28 @@ bool Compiler::compile(const dsl::Program& program, CompiledProgram& compiledPro
     }
   }
 
-  // The body of a loop is compiled once and drawn as many times as the loop goes round.
   int drawnLayers = 0;
+  size_t compiledPlain = 0;
+  const auto compilePlainLayers = [&](size_t end) {
+    for (; compiledPlain < end; ++compiledPlain) {
+      const lamp::live::dsl::LayerDeclaration& layer = program.layers[compiledPlain];
+      if (++drawnLayers > kMaxDrawnLayers) {
+        diagnostics.push_back(makeDiagnostic(layer.useLine,
+          "Слишком много слоёв. Максимум: " + std::to_string(kMaxDrawnLayers)));
+        return false;
+      }
+      if (!compileLayer(layer, LoopPasses{}, compiled, spriteIndexByName, expressionCompiler, diagnostics)) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  // The body of a loop is compiled once and drawn as many times as the loop goes round. What is
+  // written later is drawn over what is written before, be it a layer or a loop.
   for (const lamp::live::dsl::ForLoopStatement& forLoop : program.forLoops) {
+    if (!compilePlainLayers(forLoop.layersBefore)) return false;
+
     int startVal = 0;
     int endVal = 0;
     int stepVal = 0;
@@ -1099,6 +1118,7 @@ bool Compiler::compile(const dsl::Program& program, CompiledProgram& compiledPro
       return false;
     }
 
+    const size_t first = compiled.layers.size();
     expressionCompiler.enterLoop(forLoop.loopVariable);
     for (const lamp::live::dsl::LayerDeclaration& layer : forLoop.body) {
       if (!compileLayer(layer, passes, compiled, spriteIndexByName, expressionCompiler, diagnostics)) {
@@ -1106,18 +1126,11 @@ bool Compiler::compile(const dsl::Program& program, CompiledProgram& compiledPro
       }
     }
     expressionCompiler.leaveLoop();
-  }
-
-  for (const lamp::live::dsl::LayerDeclaration& layer : program.layers) {
-    if (++drawnLayers > kMaxDrawnLayers) {
-      diagnostics.push_back(makeDiagnostic(layer.useLine,
-        "Слишком много слоёв. Максимум: " + std::to_string(kMaxDrawnLayers)));
-      return false;
-    }
-    if (!compileLayer(layer, LoopPasses{}, compiled, spriteIndexByName, expressionCompiler, diagnostics)) {
-      return false;
+    if (first < compiled.layers.size()) {
+      compiled.layers[first].loopLayers = static_cast<uint16_t>(compiled.layers.size() - first);
     }
   }
+  if (!compilePlainLayers(program.layers.size())) return false;
 
   // What is left of the growth would stay taken for as long as the picture is on the lamp.
   compiled.expressions.shrink_to_fit();

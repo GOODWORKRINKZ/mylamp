@@ -871,6 +871,17 @@ void test_loop_draws_what_the_same_layers_written_out_draw() {
       "  blend = add\n"
       "  z = @\n"
       "}\n",
+      // Two layers of one height: the second pass lies over both layers of the first.
+      "layer bases@ {\n"
+      "  use face\n"
+      "  color rgb(200, 0, 0)\n"
+      "  x = @\n"
+      "}\n"
+      "layer tips@ {\n"
+      "  use dot\n"
+      "  color rgb(0, 200, 0)\n"
+      "  x = @ + 1\n"
+      "}\n",
   };
   for (const std::string& body : bodies) {
     const std::string loop = head + "for k = 0; k < 4; k = k + 1 {\n" + replaceAll(replaceAll(body, "s@ {", "s {"), "@", "k") + "}\n";
@@ -891,6 +902,40 @@ void test_loop_draws_what_the_same_layers_written_out_draw() {
       }
     }
   }
+}
+
+void test_a_loop_lies_between_the_layers_it_is_written_between() {
+  const std::string source =
+      "effect \"evening\"\n"
+      "sprite dot {\n"
+      "  bitmap \"\"\"\n"
+      "  #\n"
+      "  \"\"\"\n"
+      "}\n"
+      "layer sky {\n"
+      "  use dot\n"
+      "  color rgb(0, 0, 90)\n"
+      "  scale = 32\n"
+      "}\n"
+      "for k = 0; k < 2; k = k + 1 {\n"
+      "  layer star {\n"
+      "    use dot\n"
+      "    color rgb(250, 240, 200)\n"
+      "    x = k * 4\n"
+      "  }\n"
+      "}\n"
+      "layer hill {\n"
+      "  use dot\n"
+      "  color rgb(0, 80, 0)\n"
+      "  x = 4\n"
+      "}\n";
+  lamp::MatrixLayout layout;
+  lamp::FrameBuffer frameBuffer(layout);
+  renderOnce(source, frameBuffer);
+
+  TEST_ASSERT_EQUAL_UINT8(250, frameBuffer.getPixel(0, 0).r);
+  TEST_ASSERT_EQUAL_UINT8(80, frameBuffer.getPixel(0, 4).g);
+  TEST_ASSERT_EQUAL_UINT8(90, frameBuffer.getPixel(0, 8).b);
 }
 
 void test_random_in_a_loop_is_thrown_on_every_pass() {
@@ -1759,6 +1804,7 @@ int main(int argc, char** argv) {
   RUN_TEST(test_executor_frame_expression_modulo);
   RUN_TEST(test_executor_draws_a_loop_layer_on_every_pass);
   RUN_TEST(test_loop_draws_what_the_same_layers_written_out_draw);
+  RUN_TEST(test_a_loop_lies_between_the_layers_it_is_written_between);
   RUN_TEST(test_random_in_a_loop_is_thrown_on_every_pass);
   RUN_TEST(test_program_beyond_the_memory_of_the_lamp_is_refused);
   RUN_TEST(test_executor_single_frame_sprite_still_works);
