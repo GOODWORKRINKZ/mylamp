@@ -1,5 +1,7 @@
 #include "web/LiveApi.h"
 
+#include <utility>
+
 #include "live/LiveRequestJson.h"
 
 namespace lamp::web {
@@ -28,12 +30,16 @@ LiveApiResponse makeInvalidJsonResponse() {
   return makeDiagnosticResponse(400, diagnostics);
 }
 
+bool takeRequest(std::string body, lamp::live::LiveRequest& request) {
+  return lamp::live::parseLiveRequestJson(body, request);
+}
+
 }  // namespace
 
 LiveApiResponse handleLiveValidateRequest(lamp::live::runtime::LiveProgramService& runtimeService,
-                                          const std::string& body) {
+                                          std::string body) {
   lamp::live::LiveRequest request;
-  if (!lamp::live::parseLiveRequestJson(body, request)) {
+  if (!takeRequest(std::move(body), request)) {
     return makeInvalidJsonResponse();
   }
 
@@ -46,10 +52,9 @@ LiveApiResponse handleLiveValidateRequest(lamp::live::runtime::LiveProgramServic
 }
 
 LiveApiResponse handleLiveRunRequest(lamp::live::runtime::LiveProgramService& runtimeService,
-                                     lamp::live::PictureMemory& pictureMemory,
-                                     const std::string& body) {
+                                     lamp::live::PictureMemory& pictureMemory, std::string body) {
   lamp::live::LiveRequest request;
-  if (!lamp::live::parseLiveRequestJson(body, request)) {
+  if (!takeRequest(std::move(body), request)) {
     return makeInvalidJsonResponse();
   }
 

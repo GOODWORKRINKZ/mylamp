@@ -351,6 +351,44 @@ void test_parser_rejects_unknown_canvas_property() {
   TEST_ASSERT_EQUAL_UINT32(3U, diagnostics[0].line);
 }
 
+void test_text_that_cannot_be_read_is_reported_once_and_by_its_line() {
+  const std::string open =
+      "effect \"open\"\n"
+      "sprite dot {\n"
+      "  bitmap \"\"\"\n"
+      "  #\n";
+  lamp::live::dsl::Program program;
+  std::vector<lamp::live::Diagnostic> diagnostics;
+  TEST_ASSERT_FALSE(lamp::live::dsl::parseProgram(open, program, diagnostics));
+  // Not "a brace is missing at the end": that only follows from it.
+  TEST_ASSERT_EQUAL_UINT32(1U, static_cast<uint32_t>(diagnostics.size()));
+  TEST_ASSERT_EQUAL_STRING("Не закрыт bitmap блок", diagnostics[0].message.c_str());
+  TEST_ASSERT_EQUAL_UINT32(3U, diagnostics[0].line);
+}
+
+void test_text_is_the_same_with_windows_line_ends_and_without_the_last_one() {
+  std::string source =
+      "effect \"ends\"\r\n"
+      "\r\n"
+      "sprite dot {\r\n"
+      "  bitmap \"\"\"\r\n"
+      "  ##\r\n"
+      "  #.\r\n"
+      "  \"\"\"\r\n"
+      "}\r\n"
+      "layer l {\r\n"
+      "  use dot\r\n"
+      "  x = 3 // where\r\n"
+      "}";
+  lamp::live::dsl::Program program;
+  std::vector<lamp::live::Diagnostic> diagnostics;
+  TEST_ASSERT_TRUE(lamp::live::dsl::parseProgram(source, program, diagnostics));
+  TEST_ASSERT_EQUAL_STRING("ends", program.effectName.c_str());
+  TEST_ASSERT_EQUAL_STRING("##\n#.", program.sprites[0].bitmap.c_str());
+  TEST_ASSERT_EQUAL_STRING("3", program.layers[0].xExpression.c_str());
+  TEST_ASSERT_EQUAL_UINT32(11U, program.layers[0].xLine);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -368,5 +406,7 @@ int main(int argc, char** argv) {
   RUN_TEST(test_parser_rejects_for_loop_with_non_integer_bounds);
   RUN_TEST(test_parser_reads_canvas_alpha_smooth_and_lte_loop);
   RUN_TEST(test_parser_rejects_unknown_canvas_property);
+  RUN_TEST(test_text_that_cannot_be_read_is_reported_once_and_by_its_line);
+  RUN_TEST(test_text_is_the_same_with_windows_line_ends_and_without_the_last_one);
   return UNITY_END();
 }

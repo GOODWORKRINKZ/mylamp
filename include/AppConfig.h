@@ -58,6 +58,9 @@ static constexpr size_t kLogBufferBytes = 1024;
 // Live DSL safety limits: maximum syntactic nesting (parentheses / function calls)
 // inside one expression. Keeps the recursive-descent parser within the loop task stack.
 static constexpr int16_t kMaxExpressionDepth = 32;
+// The longest request with an effect in it. Taking it apart needs about four such rooms at
+// once, and the lamp has some 140 KB free.
+static constexpr size_t kMaxProgramRequestBytes = 20 * 1024;
 
 // Frame rate cap (~62.5 FPS target, ~125 FPS absolute floor)
 static constexpr uint32_t kTargetFrameTimeUs = 16000;

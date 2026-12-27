@@ -12,10 +12,11 @@ struct LiveApiResponse {
   std::string body;
 };
 
+// Both take the body over and drop it once the program is taken out: a program and its request
+// are several KB each, and compiling needs the room.
 LiveApiResponse handleLiveValidateRequest(lamp::live::runtime::LiveProgramService& runtimeService,
-                                          const std::string& body);
+                                          std::string body);
 LiveApiResponse handleLiveRunRequest(lamp::live::runtime::LiveProgramService& runtimeService,
-                                     lamp::live::PictureMemory& pictureMemory,
-                                     const std::string& body);
+                                     lamp::live::PictureMemory& pictureMemory, std::string body);
 
 }  // namespace lamp::web

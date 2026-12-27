@@ -32,9 +32,11 @@ inline uint32_t hwRandom() {
 // per column / row (32 + 16 evaluations) instead of per pixel.
 constexpr size_t kAxisCacheThreshold = 24;
 
+// One drawing of a layer: `pass` tells the passes of a `for` apart.
 struct RenderItem {
   float z;
   uint16_t layerIndex;
+  int16_t pass;
   bool isClock;
 };
 
@@ -102,6 +104,12 @@ inline void setPixelContext(FixedPixelContext& context, int32_t wrappedX, int32_
   context.y = fixedFromInt(dslY);
   context.nx = context.x / kCanvasWidthInt;  // exact: 32 is a power of two
   context.ny = (context.y + (kCanvasHeightInt - 1) / 2) / (kCanvasHeightInt - 1);
+}
+
+// x goes round the lamp: any position is the same as one within the canvas, and there floats
+// are precise and always fit an integer.
+inline float wrapAround(float x) {
+  return x - kCanvasWidth * std::floor(x / kCanvasWidth);
 }
 
 inline float valueAt(const std::vector<float>& values, int16_t index, float fallback) {
@@ -191,8 +199,10 @@ void Executor::render(const CompiledProgram& program, const ExecutionContext& co
   pixelContext.humidityPercent = context.humidityPercent;
 
   // Frame pass (float): evaluate every node once. Per-pixel nodes get a provisional value
-  // at (0, 0), which is what layer-level properties (x, y, scale, ...) use.
+  // at (0, 0), which is what layer-level properties (x, y, scale, ...) use. What depends on
+  // the variable of a loop waits for its pass.
   for (size_t index = 0; index < nodes.size(); ++index) {
+    if ((nodes[index].deps & kDepLoop) != 0) continue;
     values[index] = evaluateOp(nodes[index], values, pixelContext, hwRandom);
   }
 
@@ -200,10 +210,21 @@ void Executor::render(const CompiledProgram& program, const ExecutionContext& co
   // point once per frame, reduced modulo the period their consumers are invariant under.
   for (size_t index = 0; index < nodes.size(); ++index) {
     const ExpressionNode& node = nodes[index];
-    if (!node.boundary) continue;
+    if (!node.boundary || (node.deps & kDepLoop) != 0) continue;
     fixed[index] = node.op == ExpressionOp::kConstant ? node.fixedConstant
                                                        : toFixed(reducePeriodic(values[index], node.modulus));
   }
+
+  // The same two passes over the nodes that one pass of a loop changes.
+  const auto startPass = [&](const CompiledLayer& layer, int16_t pass, const std::vector<int16_t>& changed) {
+    if (changed.empty()) return;
+    pixelContext.loop = static_cast<float>(layer.loopStart + pass * layer.loopStep);
+    for (const int16_t index : changed) {
+      const ExpressionNode& node = nodes[static_cast<size_t>(index)];
+      values[index] = evaluateOp(node, values, pixelContext, hwRandom);
+      if (node.boundary) fixed[index] = toFixed(reducePeriodic(values[index], node.modulus));
+    }
+  };
 
   FixedPixelContext fixedContext;
   fixedContext.timeSeconds = toFixed(context.timeSeconds);
@@ -221,23 +242,28 @@ void Executor::render(const CompiledProgram& program, const ExecutionContext& co
 
   // Collect visible layers (+ clock) and sort by z. Stable insertion sort keeps declaration
   // order for equal z values.
-  RenderItem items[kMaxUnrolledLayers + 1];
+  RenderItem items[kMaxDrawnLayers + 1];
   size_t itemCount = 0;
 
-  for (size_t i = 0; i < program.layers.size() && itemCount < static_cast<size_t>(kMaxUnrolledLayers); ++i) {
+  for (size_t i = 0; i < program.layers.size(); ++i) {
     const CompiledLayer& layer = program.layers[i];
     if (layer.spriteIndex >= program.sprites.size()) continue;
-    if (valueAt(values_, layer.visibleExpression, 1.0f) <= 0.0f) continue;
-    items[itemCount].z = valueAt(values_, layer.zExpression, 0.0f);
-    items[itemCount].layerIndex = static_cast<uint16_t>(i);
-    items[itemCount].isClock = false;
-    ++itemCount;
+    for (int16_t pass = 0; pass < layer.passes && itemCount < static_cast<size_t>(kMaxDrawnLayers); ++pass) {
+      startPass(layer, pass, layer.orderNodes);
+      if (valueAt(values_, layer.visibleExpression, 1.0f) <= 0.0f) continue;
+      items[itemCount].z = valueAt(values_, layer.zExpression, 0.0f);
+      items[itemCount].layerIndex = static_cast<uint16_t>(i);
+      items[itemCount].pass = pass;
+      items[itemCount].isClock = false;
+      ++itemCount;
+    }
   }
 
   if (program.clockConfig.enabled && context.clockOverlay != nullptr &&
       !context.currentTime.empty()) {
     items[itemCount].z = valueAt(values_, program.clockConfig.zExpression, 1.0f);
     items[itemCount].layerIndex = 0;
+    items[itemCount].pass = 0;
     items[itemCount].isClock = true;
     ++itemCount;
   }
@@ -264,15 +290,7 @@ void Executor::render(const CompiledProgram& program, const ExecutionContext& co
 
     const CompiledLayer& layer = program.layers[item.layerIndex];
     const CompiledSprite& sprite = program.sprites[layer.spriteIndex];
-
-    const float layerX = valueAt(values_, layer.xExpression, 0.0f);
-    const float layerY = valueAt(values_, layer.yExpression, 0.0f);
-    const int32_t scale = std::max<int32_t>(1, static_cast<int32_t>(std::lround(valueAt(values_, layer.scaleExpression, 1.0f))));
-    float rotation = valueAt(values_, layer.rotationExpression, 0.0f);
-    // Keep libm trig on the fast path by reducing the angle first.
-    rotation -= kTwoPi * std::floor(rotation / kTwoPi);
-    const float cosRotation = std::cos(rotation);
-    const float sinRotation = std::sin(rotation);
+    startPass(layer, item.pass, layer.passNodes);
 
     const bool alphaPerPixel =
         layer.alphaExpression >= 0 && nodes[static_cast<size_t>(layer.alphaExpression)].perPixel;
@@ -281,30 +299,39 @@ void Executor::render(const CompiledProgram& program, const ExecutionContext& co
     const bool colorPerPixel = layer.hasPerPixelShading();
     const lamp::Rgb flatColor = colorPerPixel ? lamp::Rgb{0, 0, 0} : resolveColor(layer.color, values);
 
-    const std::vector<CompiledSpritePixel>* framePixels = &sprite.pixels;
-    if (!sprite.frames.empty()) {
-      int frameIndex = 0;
-      if (layer.frameExpression >= 0) {
-        const float rawIndex = values[layer.frameExpression];
-        const int numFrames = static_cast<int>(sprite.frames.size());
-        frameIndex = static_cast<int>(std::floor(rawIndex)) % numFrames;
-        if (frameIndex < 0) frameIndex += numFrames;
-      }
-      framePixels = &sprite.frames[static_cast<size_t>(frameIndex)];
-    }
+    const float layerX = wrapAround(valueAt(values_, layer.xExpression, 0.0f));
+    const float layerY = valueAt(values_, layer.yExpression, 0.0f);
+    const int32_t scale = std::max<int32_t>(1, static_cast<int32_t>(std::lround(valueAt(values_, layer.scaleExpression, 1.0f))));
+    float rotation = valueAt(values_, layer.rotationExpression, 0.0f);
+    // Keep libm trig on the fast path by reducing the angle first.
+    rotation -= kTwoPi * std::floor(rotation / kTwoPi);
+    const bool rotated = rotation != 0.0f;
+    const float cosRotation = rotated ? std::cos(rotation) : 1.0f;
+    const float sinRotation = rotated ? std::sin(rotation) : 0.0f;
 
-    const size_t shadedPixels = framePixels->size() * static_cast<size_t>(scale) * static_cast<size_t>(scale);
-    LayerShader shader(program, layer, fixed, fixedContext, xCache_, yCache_, colorPerPixel ? shadedPixels : 0);
+    int frameIndex = 0;
+    if (sprite.frameCount > 1 && layer.frameExpression >= 0) {
+      frameIndex = static_cast<int>(std::floor(values[layer.frameExpression])) % sprite.frameCount;
+      if (frameIndex < 0) frameIndex += sprite.frameCount;
+    }
+    const uint8_t* const cells = sprite.frame(frameIndex);
+
+    size_t shadedPixels = 0;
+    if (colorPerPixel) {
+      const uint8_t* const end = cells + static_cast<size_t>(sprite.width) * static_cast<size_t>(sprite.height);
+      shadedPixels = static_cast<size_t>(end - cells - std::count(cells, end, kEmptyCell)) *
+                     static_cast<size_t>(scale) * static_cast<size_t>(scale);
+    }
+    LayerShader shader(program, layer, fixed, fixedContext, xCache_, yCache_, shadedPixels);
     const auto shadedAlpha256 = [&]() {
       return fixedToAlpha256(fixed[static_cast<size_t>(layer.alphaExpression)]);
     };
 
-    const bool smooth = layer.smooth;
+    const bool smooth = valueAt(values_, layer.smoothExpression, 0.0f) != 0.0f;
     const float originX = smooth ? layerX : static_cast<float>(std::lround(layerX));
     const float originY = smooth ? layerY : static_cast<float>(std::lround(layerY));
     const float centerX = originX + static_cast<float>(sprite.width * scale) * 0.5f;
     const float centerY = originY + static_cast<float>(sprite.height * scale) * 0.5f;
-    const bool rotated = rotation != 0.0f;
 
     if (smooth) {
       if (smoothCells_.size() != static_cast<size_t>(kCanvasWidthInt * kCanvasHeightInt)) {
@@ -313,68 +340,88 @@ void Executor::render(const CompiledProgram& program, const ExecutionContext& co
       smoothDirty_.clear();
     }
 
-    for (const CompiledSpritePixel& pixel : *framePixels) {
-      for (int32_t scaledY = 0; scaledY < scale; ++scaledY) {
-        for (int32_t scaledX = 0; scaledX < scale; ++scaledX) {
-          const float pixelCenterX = originX + static_cast<float>(pixel.x * scale + scaledX) + 0.5f;
-          const float pixelCenterY = originY + static_cast<float>(pixel.y * scale + scaledY) + 0.5f;
-          float targetX = pixelCenterX - 0.5f;
-          float targetY = pixelCenterY - 0.5f;
-          if (rotated) {
-            const float offsetX = pixelCenterX - centerX;
-            const float offsetY = pixelCenterY - centerY;
-            targetX = centerX + offsetX * cosRotation - offsetY * sinRotation - 0.5f;
-            targetY = centerY + offsetX * sinRotation + offsetY * cosRotation - 0.5f;
-          }
+    // How a sprite pixel spreads over the four cells it lies on.
+    int32_t gridX = 0;
+    int32_t gridY = 0;
+    float weights[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+    const auto place = [&](float x, float y) {
+      const float floorX = std::floor(x);
+      const float floorY = std::floor(y);
+      const float fracX = x - floorX;
+      const float fracY = y - floorY;
+      gridX = static_cast<int32_t>(floorX);
+      gridY = static_cast<int32_t>(floorY);
+      weights[0] = (1.0f - fracX) * (1.0f - fracY);
+      weights[1] = fracX * (1.0f - fracY);
+      weights[2] = (1.0f - fracX) * fracY;
+      weights[3] = fracX * fracY;
+    };
 
-          if (!smooth) {
-            const int32_t renderX = static_cast<int32_t>(std::lround(targetX));
-            const int32_t renderY = static_cast<int32_t>(std::lround(targetY));
-            if (renderY < 0 || renderY >= kCanvasHeightInt) continue;
+    const auto splat = [&](int32_t baseX, int32_t baseY, uint8_t cellCode) {
+      for (int corner = 0; corner < 4; ++corner) {
+        const float weight = weights[corner];
+        if (weight < 0.002f) continue;
+        const int32_t cellY = baseY + (corner >> 1);
+        if (cellY < 0 || cellY >= kCanvasHeightInt) continue;
+        const int32_t cellX = wrapX(baseX + (corner & 1));
+        const size_t cellIndex = static_cast<size_t>(cellY * kCanvasWidthInt + cellX);
+        SmoothCell& cell = smoothCells_[cellIndex];
+        if (cell.weight == 0.0f) smoothDirty_.push_back(static_cast<uint16_t>(cellIndex));
+        cell.weight += weight;
+        if (cellCode >= kFirstPaletteCell) {
+          const lamp::Rgb& own = sprite.palette[static_cast<size_t>(cellCode - kFirstPaletteCell)];
+          cell.r += static_cast<float>(own.r) * weight;
+          cell.g += static_cast<float>(own.g) * weight;
+          cell.b += static_cast<float>(own.b) * weight;
+          cell.paletteWeight += weight;
+        }
+      }
+    };
 
-            lamp::Rgb source;
-            int alpha256 = layerAlpha256;
-            if (pixel.hasPixelColor) {
-              source = lamp::Rgb{pixel.pr, pixel.pg, pixel.pb};
-              if (alphaPerPixel) {
-                shader.shade(renderX, renderY);
-                alpha256 = shadedAlpha256();
+    const auto paint = [&](int32_t x, int32_t y, uint8_t cellCode) {
+      if (y < 0 || y >= kCanvasHeightInt) return;
+      lamp::Rgb source = flatColor;
+      int alpha256 = layerAlpha256;
+      const bool ownColor = cellCode >= kFirstPaletteCell;
+      if (colorPerPixel && (alphaPerPixel || !ownColor)) {
+        shader.shade(x, y);
+        if (!ownColor) source = resolveColorFixed(layer.color, fixed);
+        if (alphaPerPixel) alpha256 = shadedAlpha256();
+      }
+      if (ownColor) source = sprite.palette[static_cast<size_t>(cellCode - kFirstPaletteCell)];
+      paintCell(frameBuffer, x, y, source, alpha256, layer.blendMode);
+    };
+
+    // Not turned, a sprite lies on the grid as a whole: one position is worked out for all of
+    // its pixels, and the rest is counting. The chip has no FPU, so this is most of the frame.
+    if (!rotated) place(originX, originY);
+    const int32_t spriteX = gridX;
+    const int32_t spriteY = gridY;
+
+    const uint8_t* cell = cells;
+    for (int32_t row = 0; row < sprite.height; ++row) {
+      for (int32_t column = 0; column < sprite.width; ++column, ++cell) {
+        if (*cell == kEmptyCell) continue;
+        for (int32_t scaledY = row * scale; scaledY < (row + 1) * scale; ++scaledY) {
+          if (!rotated && (spriteY + scaledY < -1 || spriteY + scaledY >= kCanvasHeightInt)) continue;
+          for (int32_t scaledX = column * scale; scaledX < (column + 1) * scale; ++scaledX) {
+            if (!rotated) {
+              if (smooth) {
+                splat(spriteX + scaledX, spriteY + scaledY, *cell);
+              } else {
+                paint(spriteX + scaledX, spriteY + scaledY, *cell);
               }
-            } else if (colorPerPixel) {
-              shader.shade(renderX, renderY);
-              source = resolveColorFixed(layer.color, fixed);
-              if (alphaPerPixel) alpha256 = shadedAlpha256();
-            } else {
-              source = flatColor;
+              continue;
             }
-            paintCell(frameBuffer, renderX, renderY, source, alpha256, layer.blendMode);
-            continue;
-          }
-
-          // Sub-pixel splat: distribute the sprite pixel over its four nearest cells.
-          const float floorX = std::floor(targetX);
-          const float floorY = std::floor(targetY);
-          const float fracX = targetX - floorX;
-          const float fracY = targetY - floorY;
-          const int32_t baseX = static_cast<int32_t>(floorX);
-          const int32_t baseY = static_cast<int32_t>(floorY);
-          const float weights[4] = {(1.0f - fracX) * (1.0f - fracY), fracX * (1.0f - fracY),
-                                    (1.0f - fracX) * fracY, fracX * fracY};
-          for (int corner = 0; corner < 4; ++corner) {
-            const float weight = weights[corner];
-            if (weight < 0.002f) continue;
-            const int32_t cellY = baseY + (corner >> 1);
-            if (cellY < 0 || cellY >= kCanvasHeightInt) continue;
-            const int32_t cellX = wrapX(baseX + (corner & 1));
-            const size_t cellIndex = static_cast<size_t>(cellY * kCanvasWidthInt + cellX);
-            SmoothCell& cell = smoothCells_[cellIndex];
-            if (cell.weight == 0.0f) smoothDirty_.push_back(static_cast<uint16_t>(cellIndex));
-            cell.weight += weight;
-            if (pixel.hasPixelColor) {
-              cell.r += static_cast<float>(pixel.pr) * weight;
-              cell.g += static_cast<float>(pixel.pg) * weight;
-              cell.b += static_cast<float>(pixel.pb) * weight;
-              cell.paletteWeight += weight;
+            const float offsetX = originX + static_cast<float>(scaledX) + 0.5f - centerX;
+            const float offsetY = originY + static_cast<float>(scaledY) + 0.5f - centerY;
+            const float targetX = centerX + offsetX * cosRotation - offsetY * sinRotation - 0.5f;
+            const float targetY = centerY + offsetX * sinRotation + offsetY * cosRotation - 0.5f;
+            if (smooth) {
+              place(targetX, targetY);
+              splat(gridX, gridY, *cell);
+            } else {
+              paint(static_cast<int32_t>(std::lround(targetX)), static_cast<int32_t>(std::lround(targetY)), *cell);
             }
           }
         }

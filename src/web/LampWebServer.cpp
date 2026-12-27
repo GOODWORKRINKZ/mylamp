@@ -30,9 +30,9 @@ constexpr const char* kUploadForbidden = "upload-forbidden";
 // The tag of the page the browser already has.
 constexpr const char* kIfNoneMatchHeader = "If-None-Match";
 
-std::string buildNotImplementedLiveResponse(const std::string& fallbackMessage) {
+std::string buildRefusal(const std::string& message) {
   std::vector<lamp::live::Diagnostic> diagnostics;
-  diagnostics.push_back(makeDiagnostic(0U, 0U, fallbackMessage));
+  diagnostics.push_back(makeDiagnostic(0U, 0U, message));
   return lamp::live::buildDiagnosticResponseJson(false, diagnostics);
 }
 
@@ -503,8 +503,9 @@ void LampWebServer::handleLiveValidate() {
     return;
   }
 
-  const LiveApiResponse response =
-      handleLiveValidateRequest(*liveProgramService_, server_.arg("plain").c_str());
+  std::string body;
+  if (!takeBody(body)) return;
+  const LiveApiResponse response = handleLiveValidateRequest(*liveProgramService_, std::move(body));
   server_.send(response.statusCode, "application/json", response.body.c_str());
 }
 
@@ -514,8 +515,10 @@ void LampWebServer::handleLiveRun() {
     return;
   }
 
+  std::string body;
+  if (!takeBody(body)) return;
   const LiveApiResponse response =
-      handleLiveRunRequest(*liveProgramService_, *pictureMemory_, server_.arg("plain").c_str());
+      handleLiveRunRequest(*liveProgramService_, *pictureMemory_, std::move(body));
   server_.send(response.statusCode, "application/json", response.body.c_str());
 }
 
@@ -540,9 +543,9 @@ void LampWebServer::handlePutPreset() {
     return;
   }
 
-  sendPresetApiResponse(server_,
-                        handlePutPresetRequest(*presetRepository_, presetId,
-                                               server_.arg("plain").c_str()));
+  std::string body;
+  if (!takeBody(body)) return;
+  sendPresetApiResponse(server_, handlePutPresetRequest(*presetRepository_, presetId, body));
 }
 
 void LampWebServer::handleListPlaylists() {
@@ -587,8 +590,9 @@ void LampWebServer::handlePresetByPath() {
       return;
     }
     if (server_.method() == HTTP_PUT) {
-      sendPresetApiResponse(server_,
-                            handlePutPresetRequest(*presetRepository_, suffix, server_.arg("plain").c_str()));
+      std::string body;
+      if (!takeBody(body)) return;
+      sendPresetApiResponse(server_, handlePutPresetRequest(*presetRepository_, suffix, body));
       return;
     }
     if (server_.method() == HTTP_DELETE) {
@@ -629,9 +633,9 @@ void LampWebServer::handlePlaylistByPath() {
     }
   } else {
     if (server_.method() == HTTP_PUT) {
-      sendPlaylistApiResponse(server_,
-                              handlePutPlaylistRequest(*playlistRepository_, suffix,
-                                                       server_.arg("plain").c_str()));
+      std::string body;
+      if (!takeBody(body)) return;
+      sendPlaylistApiResponse(server_, handlePutPlaylistRequest(*playlistRepository_, suffix, body));
       return;
     }
     if (server_.method() == HTTP_DELETE) {
@@ -641,6 +645,19 @@ void LampWebServer::handlePlaylistByPath() {
   }
 
   server_.send(404, "application/json", "{\"error\":\"not found\"}");
+}
+
+bool LampWebServer::takeBody(std::string& body) {
+  const String text = server_.arg("plain");
+  if (text.length() > lamp::config::kMaxProgramRequestBytes) {
+    server_.send(413, "application/json",
+                 buildRefusal("Программа длиннее " +
+                              std::to_string(lamp::config::kMaxProgramRequestBytes / 1024U) +
+                              " КБ и не поместится в память лампы").c_str());
+    return false;
+  }
+  body.assign(text.c_str(), text.length());
+  return true;
 }
 
 void LampWebServer::sendEmbeddedAsset(const EmbeddedAsset& asset) {

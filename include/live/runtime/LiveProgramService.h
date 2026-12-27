@@ -24,7 +24,7 @@ struct LiveProgramState {
 
 class LiveProgramService {
  public:
-  bool validateSource(const std::string& source, std::vector<lamp::live::Diagnostic>& diagnostics) const;
+  bool validateSource(const std::string& source, std::vector<lamp::live::Diagnostic>& diagnostics);
   bool runTemporary(const std::string& source, std::vector<lamp::live::Diagnostic>& diagnostics);
   bool activatePreset(const lamp::live::PresetModel& preset,
                       std::vector<lamp::live::Diagnostic>& diagnostics);
@@ -42,7 +42,7 @@ class LiveProgramService {
 
  private:
   bool compileSource(const std::string& source, CompiledProgram& program,
-                     std::vector<lamp::live::Diagnostic>& diagnostics) const;
+                     std::vector<lamp::live::Diagnostic>& diagnostics);
   void restart();
 
   Compiler compiler_;

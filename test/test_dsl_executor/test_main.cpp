@@ -640,9 +640,9 @@ void test_executor_frame_expression_modulo() {
   }
 }
 
-void test_executor_for_loop_unrolls_layers() {
+void test_executor_draws_a_loop_layer_on_every_pass() {
   const std::string source =
-      "effect \"unrolled\"\n"
+      "effect \"passes\"\n"
       "sprite dot {\n"
       "  bitmap \"\"\"\n"
       "  #\n"
@@ -664,11 +664,9 @@ void test_executor_for_loop_unrolls_layers() {
   TEST_ASSERT_TRUE(compileSource(source, compiledProgram, diagnostics));
   TEST_ASSERT_EQUAL_UINT32(0U, static_cast<uint32_t>(diagnostics.size()));
 
-  // 3 unrolled layers
-  TEST_ASSERT_EQUAL_UINT32(3U, static_cast<uint32_t>(compiledProgram.layers.size()));
-  TEST_ASSERT_EQUAL_STRING("s_0", compiledProgram.layers[0].name.c_str());
-  TEST_ASSERT_EQUAL_STRING("s_1", compiledProgram.layers[1].name.c_str());
-  TEST_ASSERT_EQUAL_STRING("s_2", compiledProgram.layers[2].name.c_str());
+  // The body is kept once, however many times it is drawn.
+  TEST_ASSERT_EQUAL_UINT32(1U, static_cast<uint32_t>(compiledProgram.layers.size()));
+  TEST_ASSERT_EQUAL_INT(3, compiledProgram.layers[0].passes);
 
   lamp::MatrixLayout layout;
   lamp::FrameBuffer frameBuffer(layout);
@@ -676,7 +674,6 @@ void test_executor_for_loop_unrolls_layers() {
   lamp::live::runtime::ExecutionContext context;
   executor.render(compiledProgram, context, frameBuffer);
 
-  // Layer s_0 at x=0, s_1 at x=5, s_2 at x=10
   TEST_ASSERT_EQUAL_UINT8(100U, frameBuffer.getPixel(0, 0).r);
   TEST_ASSERT_EQUAL_UINT8(100U, frameBuffer.getPixel(0, 5).r);
   TEST_ASSERT_EQUAL_UINT8(100U, frameBuffer.getPixel(0, 10).r);
@@ -761,8 +758,8 @@ void test_executor_frame_index_bounded() {
   TEST_ASSERT_EQUAL_UINT8(255U, frameBuffer.getPixel(0, 1).r);
 }
 
-void test_executor_max_unrolled_layers_enforced() {
-  // Create a for-loop that exceeds kMaxUnrolledLayers (64)
+void test_executor_max_drawn_layers_enforced() {
+  // Create a for-loop that exceeds kMaxDrawnLayers (128)
   std::string source =
       "effect \"overflow\"\n"
       "sprite dot {\n"
@@ -770,7 +767,7 @@ void test_executor_max_unrolled_layers_enforced() {
       "  #\n"
       "  \"\"\"\n"
       "}\n"
-      "for i = 0; i < 70; i = i + 1 {\n"
+      "for i = 0; i < 129; i = i + 1 {\n"
       "  layer s {\n"
       "    use dot\n"
       "    color rgb(255, 0, 0)\n"
@@ -820,6 +817,138 @@ void renderOnce(const std::string& source, lamp::FrameBuffer& frameBuffer, float
   executor.render(compiledProgram, context, frameBuffer);
 }
 
+std::string replaceAll(std::string text, const std::string& from, const std::string& to) {
+  for (size_t at = text.find(from); at != std::string::npos; at = text.find(from, at + to.size())) {
+    text.replace(at, from.size(), to);
+  }
+  return text;
+}
+
+void test_loop_draws_what_the_same_layers_written_out_draw() {
+  const std::string head =
+      "effect \"twins\"\n"
+      "palette warm {\n"
+      "  r = rgb(250, 40, 10)\n"
+      "}\n"
+      "sprite face palette warm {\n"
+      "  frame a {\n"
+      "    bitmap \"\"\"\n"
+      "    r#\n"
+      "    .#\n"
+      "    \"\"\"\n"
+      "  }\n"
+      "  frame b {\n"
+      "    bitmap \"\"\"\n"
+      "    #r#\n"
+      "    \"\"\"\n"
+      "  }\n"
+      "}\n"
+      "sprite dot {\n"
+      "  bitmap \"\"\"\n"
+      "  #\n"
+      "  \"\"\"\n"
+      "}\n";
+  // Everything a layer has, each property its own way through the compiler.
+  const std::string bodies[] = {
+      "layer moves@ {\n"
+      "  use face\n"
+      "  color hsv(@ * 40 + t * 20, 1, 0.5 + @ * 0.1)\n"
+      "  x = @ * 7 + 3 * sin(t + @)\n"
+      "  y = 4 + 3 * cos(t * 2 + @ * 0.7)\n"
+      "  scale = 1 + @ % 2\n"
+      "  rotation = @ * 0.4 + t\n"
+      "  frame = floor(t * 3) + @\n"
+      "  alpha = 1 - @ * 0.15\n"
+      "  visible = step(0.3, fract(t * 0.5 + @ * 0.2))\n"
+      "  z = 3 - @\n"
+      "  smooth = @ % 2\n"
+      "}\n",
+      "layer glows@ {\n"
+      "  use dot\n"
+      "  scale = 32\n"
+      "  color hsv(x * 5 + @ * 90, 1, noise(x * 0.3 + @, y * 0.3, t))\n"
+      "  alpha = max(0, 1 - dist(x, y, @ * 8 + t, 8) / (3 + @))\n"
+      "  blend = add\n"
+      "  z = @\n"
+      "}\n",
+  };
+  for (const std::string& body : bodies) {
+    const std::string loop = head + "for k = 0; k < 4; k = k + 1 {\n" + replaceAll(replaceAll(body, "s@ {", "s {"), "@", "k") + "}\n";
+    std::string written = head;
+    for (int pass = 0; pass < 4; ++pass) written += replaceAll(body, "@", std::to_string(pass));
+    for (const float t : {0.0f, 1.37f, 12.71f}) {
+      lamp::MatrixLayout layout;
+      lamp::FrameBuffer looped(layout);
+      lamp::FrameBuffer expected(layout);
+      renderOnce(loop, looped, t);
+      renderOnce(written, expected, t);
+      for (int16_t y = 0; y < 16; ++y) {
+        for (int16_t x = 0; x < 32; ++x) {
+          const lamp::Rgb a = expected.getPixel(y, x);
+          const lamp::Rgb b = looped.getPixel(y, x);
+          TEST_ASSERT_EQUAL_HEX32((a.r << 16) | (a.g << 8) | a.b, (b.r << 16) | (b.g << 8) | b.b);
+        }
+      }
+    }
+  }
+}
+
+void test_random_in_a_loop_is_thrown_on_every_pass() {
+  const std::string source =
+      "effect \"dice\"\n"
+      "sprite dot {\n"
+      "  bitmap \"\"\"\n"
+      "  #\n"
+      "  \"\"\"\n"
+      "}\n"
+      "for k = 0; k < 40; k = k + 1 {\n"
+      "  layer spark {\n"
+      "    use dot\n"
+      "    x = randf(32)\n"
+      "    y = random(16)\n"
+      "  }\n"
+      "}\n";
+  lamp::MatrixLayout layout;
+  lamp::FrameBuffer frameBuffer(layout);
+  renderOnce(source, frameBuffer);
+  int lit = 0;
+  for (int16_t y = 0; y < 16; ++y) {
+    for (int16_t x = 0; x < 32; ++x) lit += frameBuffer.getPixel(y, x).r > 0 ? 1 : 0;
+  }
+  TEST_ASSERT_GREATER_THAN_INT(20, lit);
+}
+
+void test_program_beyond_the_memory_of_the_lamp_is_refused() {
+  const std::string dot = "sprite dot {\n  bitmap \"\"\"\n  #\n  \"\"\"\n}\n";
+  std::string heavy = "effect \"heavy\"\n" + dot;
+  for (int layer = 0; layer < 120; ++layer) {
+    heavy += "layer l" + std::to_string(layer) + " {\n  use dot\n  x = 0";
+    for (int term = 0; term < 6; ++term) heavy += " + t * " + std::to_string(layer * 10 + term) + ".5";
+    heavy += "\n}\n";
+  }
+  lamp::live::runtime::CompiledProgram program;
+  std::vector<lamp::live::Diagnostic> diagnostics;
+  TEST_ASSERT_FALSE(compileSource(heavy, program, diagnostics));
+  TEST_ASSERT_EQUAL_UINT32(1U, static_cast<uint32_t>(diagnostics.size()));
+  TEST_ASSERT_NOT_EQUAL(-1, static_cast<int>(diagnostics[0].message.find("слишком сложный")));
+
+  // Two frames of 600 cells each, but one is a row and the other a column: 720 000 together.
+  std::string column;
+  for (int row = 0; row < 600; ++row) column += "    #\n";
+  const std::string cross = "effect \"cross\"\nsprite big {\n  frame a {\n    bitmap \"\"\"\n    " + std::string(600, '#') +
+                            "\n    \"\"\"\n  }\n  frame b {\n    bitmap \"\"\"\n" + column +
+                            "    \"\"\"\n  }\n}\nlayer l {\n  use big\n}\n";
+  diagnostics.clear();
+  TEST_ASSERT_FALSE(compileSource(cross, program, diagnostics));
+  TEST_ASSERT_EQUAL_UINT32(1U, static_cast<uint32_t>(diagnostics.size()));
+  TEST_ASSERT_NOT_EQUAL(-1, static_cast<int>(diagnostics[0].message.find("не помещаются")));
+
+  const std::string words = "effect \"words\"\ntext line \"" + std::string(900, 'A') + "\"\nlayer l {\n  use line\n}\n";
+  diagnostics.clear();
+  TEST_ASSERT_FALSE(compileSource(words, program, diagnostics));
+  TEST_ASSERT_NOT_EQUAL(-1, static_cast<int>(diagnostics[0].message.find("не помещаются")));
+}
+
 void test_for_loop_accepts_lte_operator() {
   const std::string source =
       "effect \"lte\"\n"
@@ -840,7 +969,7 @@ void test_for_loop_accepts_lte_operator() {
   lamp::live::runtime::CompiledProgram compiledProgram;
   std::vector<lamp::live::Diagnostic> diagnostics;
   TEST_ASSERT_TRUE(compileSource(source, compiledProgram, diagnostics));
-  TEST_ASSERT_EQUAL_UINT32(3U, static_cast<uint32_t>(compiledProgram.layers.size()));
+  TEST_ASSERT_EQUAL_INT(3, compiledProgram.layers[0].passes);
 }
 
 void test_for_loop_variable_can_share_letters_with_functions() {
@@ -888,8 +1017,9 @@ void test_for_loop_counts_down_with_negative_step() {
   lamp::live::runtime::CompiledProgram compiledProgram;
   std::vector<lamp::live::Diagnostic> diagnostics;
   TEST_ASSERT_TRUE(compileSource(source, compiledProgram, diagnostics));
-  TEST_ASSERT_EQUAL_UINT32(3U, static_cast<uint32_t>(compiledProgram.layers.size()));
-  TEST_ASSERT_EQUAL_STRING("s_3", compiledProgram.layers[0].name.c_str());
+  TEST_ASSERT_EQUAL_INT(3, compiledProgram.layers[0].passes);
+  TEST_ASSERT_EQUAL_INT32(3, compiledProgram.layers[0].loopStart);
+  TEST_ASSERT_EQUAL_INT32(-1, compiledProgram.layers[0].loopStep);
 }
 
 void test_for_loop_zero_step_is_rejected() {
@@ -1627,10 +1757,13 @@ int main(int argc, char** argv) {
   RUN_TEST(test_deeply_nested_expression_is_rejected_with_diagnostic);
   RUN_TEST(test_executor_renders_correct_sprite_frame);
   RUN_TEST(test_executor_frame_expression_modulo);
-  RUN_TEST(test_executor_for_loop_unrolls_layers);
+  RUN_TEST(test_executor_draws_a_loop_layer_on_every_pass);
+  RUN_TEST(test_loop_draws_what_the_same_layers_written_out_draw);
+  RUN_TEST(test_random_in_a_loop_is_thrown_on_every_pass);
+  RUN_TEST(test_program_beyond_the_memory_of_the_lamp_is_refused);
   RUN_TEST(test_executor_single_frame_sprite_still_works);
   RUN_TEST(test_executor_frame_index_bounded);
-  RUN_TEST(test_executor_max_unrolled_layers_enforced);
+  RUN_TEST(test_executor_max_drawn_layers_enforced);
   RUN_TEST(test_for_loop_accepts_lte_operator);
   RUN_TEST(test_for_loop_variable_can_share_letters_with_functions);
   RUN_TEST(test_for_loop_counts_down_with_negative_step);
