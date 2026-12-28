@@ -39,6 +39,7 @@ export const drawIcons = {
   cross: icon('<path d="M6 6l12 12M18 6 6 18"/>'),
   left: icon('<path d="M14.5 5 8 12l6.5 7"/>'),
   right: icon('<path d="M9.5 5 16 12l-6.5 7"/>'),
+  full: icon('<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>'),
   loupe: icon('<circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21M10.5 8v5M8 10.5h5"/>'),
   mirror: icon('<path d="M12 3v18" stroke-dasharray="2 3"/><path d="M9 7v10H3L9 7zM15 7v10h6L15 7z"/>'),
 } as const;
@@ -148,6 +149,7 @@ export function renderDrawPage(): string {
         <button class="draw-tool draw-tool--aside" type="button" id="draw-undo" title="Отменить (Ctrl+Z)">${drawIcons.undo}<span>Отменить</span></button>
         <button class="draw-tool draw-tool--aside" type="button" id="draw-redo" title="Вернуть (Ctrl+Y)">${drawIcons.redo}<span>Вернуть</span></button>
         <button class="draw-tool draw-tool--aside" type="button" id="draw-clear" title="Стереть весь кадр">${drawIcons.clear}<span>Очистить</span></button>
+        <button class="draw-tool draw-tool--aside draw-tool--leave" type="button" id="draw-full-leave" aria-label="Закрыть большое поле" title="Закрыть большое поле">${drawIcons.cross}</button>
       </div>
 
       <div class="draw__place">
@@ -155,6 +157,7 @@ export function renderDrawPage(): string {
           <canvas class="draw__canvas" id="draw-board" aria-label="Поле для рисования: вся лампа, 32 на 16 огоньков"></canvas>
           <p class="draw__hint" id="draw-hint" hidden>Рисуй прямо здесь — рисунок сразу загорится на лампе</p>
         </div>
+        <button class="draw__full" id="draw-full" type="button">${drawIcons.full}На весь экран</button>
         <div class="draw__under">
           <button class="draw-option" id="draw-turn-left" type="button" aria-label="Повернуть лампу влево" title="Повернуть лампу">${drawIcons.left}</button>
           <button class="draw-option" id="draw-zoom" type="button" aria-pressed="false" aria-label="Крупно" title="Крупно: половина лампы">${drawIcons.loupe}</button>

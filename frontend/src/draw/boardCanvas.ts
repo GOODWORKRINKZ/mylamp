@@ -1,6 +1,7 @@
 // The big field the finger draws on: the lamp unrolled, one tile for every light.
 
 import { columns, nothing, rows, wrapColumn, type Cell, type Frame } from "./drawing";
+import { placeOn } from "./fullScreen";
 
 export type BoardView = {
   // The column of the lamp at the left edge and how many columns are seen.
@@ -27,6 +28,8 @@ const brightEnough = 14;
 
 export class BoardCanvas {
   view: BoardView = { left: 0, width: columns };
+  // The page lies on its side on the glass.
+  isTurned = false;
   private readonly context: CanvasRenderingContext2D;
   private tile = 10;
 
@@ -48,11 +51,8 @@ export class BoardCanvas {
 
   // The column is not wrapped: a line drawn over the seam of the lamp stays one line.
   cellAt(event: PointerEvent): Cell {
-    const { left, top } = this.canvas.getBoundingClientRect();
-    return {
-      x: this.view.left + Math.floor((event.clientX - left) / this.tile),
-      y: Math.floor((event.clientY - top) / this.tile),
-    };
+    const [x, y] = placeOn(this.canvas.getBoundingClientRect(), event.clientX, event.clientY, this.isTurned);
+    return { x: this.view.left + Math.floor(x / this.tile), y: Math.floor(y / this.tile) };
   }
 
   draw({ frame, paints, before, aim, showMirror }: BoardPicture): void {

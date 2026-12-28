@@ -31,6 +31,7 @@ import {
 import { cleanName, playDrawing, readDrawing, writeDrawing } from "./drawingProgram";
 import { drawIcons, type Tool } from "./drawMarkup";
 import { Film } from "./film";
+import { FullScreen } from "./fullScreen";
 import { Gallery } from "./gallery";
 import { LampScreen } from "./lampScreen";
 import { writeWord } from "./letters";
@@ -46,7 +47,6 @@ const draftPauseMs = 500;
 const toldMs = 6000;
 const turnStep = 4;
 const closeWidth = 16;
-const smallScreen = "(max-width: 640px)";
 const stackedScreen = "(max-width: 860px)";
 
 type Stroke = { kind: "line"; last: Cell; paint: number } | { kind: "move"; from: Cell; frames: readonly Frame[] };
@@ -89,6 +89,7 @@ export class DrawPage {
   private readonly chips: Chips;
   private readonly gallery: Gallery;
   private readonly lamp: LampScreen;
+  private readonly full = new FullScreen(this.place, () => this.noticeRoom());
 
   private tool: Tool = "pencil";
   private color = pots[0].color;
@@ -140,7 +141,6 @@ export class DrawPage {
       headers,
       onAnswer: (trouble) => this.noticeLamp(trouble),
     });
-    this.field.view.width = window.matchMedia(smallScreen).matches ? closeWidth : columns;
     this.preview.setMode("cylinder");
     this.bindCanvas();
     this.bindTools();
@@ -154,6 +154,7 @@ export class DrawPage {
 
   open(): void {
     this.place.hidden = false;
+    this.full.follow();
     this.layout();
     this.preview.start();
     if (!this.loop) {
@@ -162,6 +163,7 @@ export class DrawPage {
   }
 
   close(): void {
+    this.full.leave();
     this.place.hidden = true;
     this.preview.stop();
     window.cancelAnimationFrame(this.loop);
@@ -237,11 +239,25 @@ export class DrawPage {
 
   private layout(): void {
     const room = element("draw-board-place");
-    const isStacked = window.matchMedia(stackedScreen).matches;
+    const isStacked = !this.full.room && window.matchMedia(stackedScreen).matches;
     if (room.clientWidth > 0) {
+      this.field.isTurned = this.full.room?.isTurned ?? false;
       this.field.fit(room.clientWidth, isStacked ? window.innerHeight * 0.62 : room.clientHeight);
       this.isStale = true;
     }
+  }
+
+  // The whole screen has room for the whole lamp, but none for the keyboard.
+  private noticeRoom(): void {
+    if (!this.full.room) {
+      this.layout();
+      return;
+    }
+    if (this.tool === "word") {
+      this.tool = "pencil";
+    }
+    this.lookAt(this.field.view.width === columns ? this.field.view.left : 0, columns);
+    this.showTools();
   }
 
   private lookAt(left: number, width = this.field.view.width): void {
@@ -472,6 +488,8 @@ export class DrawPage {
       this.lookAtDrawing();
       this.showTools();
     });
+    element("draw-full").addEventListener("click", () => void this.full.enter());
+    element("draw-full-leave").addEventListener("click", () => this.full.leave());
     element("draw-turn-left").addEventListener("click", () => this.lookAt(this.field.view.left - turnStep));
     element("draw-turn-right").addEventListener("click", () => this.lookAt(this.field.view.left + turnStep));
     element("draw-undo").addEventListener("click", () => this.board.undo());
@@ -536,6 +554,7 @@ export class DrawPage {
     element("draw-word-options").hidden = this.tool !== "word";
     element("draw-sizes").hidden = this.isStamping || this.tool === "move";
     this.canvas.dataset.tool = this.tool;
+    this.place.classList.toggle("draw--close", this.field.view.width === closeWidth);
     this.isStale = true;
   }
 
