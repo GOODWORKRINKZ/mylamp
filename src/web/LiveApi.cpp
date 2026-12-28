@@ -55,7 +55,7 @@ LiveApiResponse handleLiveRunRequest(lamp::live::runtime::LiveProgramService& ru
   }
 
   std::vector<lamp::live::Diagnostic> diagnostics;
-  if (!runtimeService.runTemporary(request.source, diagnostics)) {
+  if (!runtimeService.runTemporary(request.source, diagnostics, request.continues)) {
     return makeDiagnosticResponse(400, diagnostics);
   }
   // A lamp that was switched off comes back with the picture it had before that.

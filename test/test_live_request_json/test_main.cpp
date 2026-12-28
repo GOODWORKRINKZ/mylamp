@@ -16,6 +16,16 @@ void test_parse_live_validate_request_reads_source_only() {
   TEST_ASSERT_TRUE(parsed);
   TEST_ASSERT_EQUAL_STRING("effect warm_waves", request.source.c_str());
   TEST_ASSERT_TRUE(request.presetName.empty());
+  TEST_ASSERT_FALSE(request.continues);
+}
+
+void test_a_stroke_more_in_the_same_picture_is_told_from_another_picture() {
+  lamp::live::LiveRequest request;
+
+  TEST_ASSERT_TRUE(lamp::live::parseLiveRequestJson("{\"source\":\"effect a\",\"continues\":true}", request));
+  TEST_ASSERT_TRUE(request.continues);
+  TEST_ASSERT_TRUE(lamp::live::parseLiveRequestJson("{\"source\":\"effect a\",\"continues\":false}", request));
+  TEST_ASSERT_FALSE(request.continues);
 }
 
 void test_parse_live_run_request_reads_source_and_preset_name() {
@@ -65,6 +75,7 @@ int main(int argc, char** argv) {
   UNITY_BEGIN();
   RUN_TEST(test_parse_live_validate_request_reads_source_only);
   RUN_TEST(test_parse_live_run_request_reads_source_and_preset_name);
+  RUN_TEST(test_a_stroke_more_in_the_same_picture_is_told_from_another_picture);
   RUN_TEST(test_parse_live_request_rejects_missing_source);
   RUN_TEST(test_build_diagnostic_response_contains_structured_errors);
   RUN_TEST(test_build_success_diagnostic_response_uses_empty_errors_array);

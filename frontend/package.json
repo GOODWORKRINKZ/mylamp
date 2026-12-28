@@ -6,12 +6,14 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "test": "npm run test:types && npm run test:pages && npm run test:mock",
+    "test": "npm run test:types && npm run test:pages && npm run test:draw && npm run test:mock",
     "test:types": "tsc --noEmit -p tsconfig.json",
     "test:pages": "rm -rf .tmp-tests && tsc --outDir .tmp-tests --module NodeNext --moduleResolution NodeNext --target ES2020 ./src/ui/shellTemplate.ts ./src/ui/updateMessages.ts ./src/ui/networkMessages.ts ./src/ui/clockMessages.ts ./src/ui/powerMessages.ts && node ./test/layout.test.mjs && node ./test/update-messages.test.mjs && node ./test/network-messages.test.mjs && node ./test/clock-messages.test.mjs && node ./test/power-messages.test.mjs",
+    "test:draw": "esbuild ./src/draw/forTests.ts --bundle --format=esm --log-level=warning --outfile=.tmp-tests/draw.mjs && node ./test/drawing.test.mjs",
     "test:mock": "node ./test/mock-api.test.mjs"
   },
   "devDependencies": {
+    "esbuild": "0.14.54",
     "typescript": "4.9.5",
     "vite": "2.9.18"
   }
