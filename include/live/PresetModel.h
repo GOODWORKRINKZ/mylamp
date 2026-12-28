@@ -19,4 +19,11 @@ struct PresetModel {
   PresetOptions options;
 };
 
+// What a list of presets shows: everything but the programs themselves.
+struct PresetTitle {
+  std::string id;
+  std::string name;
+  std::string updatedAt;
+};
+
 }  // namespace lamp::live

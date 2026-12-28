@@ -1,6 +1,7 @@
 #include "live/PresetRepository.h"
 
 #include <algorithm>
+#include <utility>
 
 #include "live/PresetJson.h"
 #include "storage/ContentPaths.h"
@@ -54,7 +55,7 @@ bool PresetRepository::load(const std::string& id, PresetModel& preset) const {
     return false;
   }
 
-  return parsePresetJson(json, preset);
+  return parsePresetJson(std::move(json), preset);
 }
 
 bool PresetRepository::remove(const std::string& id) {
@@ -89,9 +90,9 @@ void PresetRepository::readTitles() const {
   titlesRead_ = true;
   for (const std::string& path : fileStore_.list("/presets/")) {
     std::string json;
-    PresetModel preset;
-    if (fileStore_.readText(path, json) && parsePresetJson(json, preset)) {
-      titles_.push_back({preset.id, preset.name, preset.updatedAt});
+    PresetTitle title;
+    if (fileStore_.readText(path, json) && parsePresetTitleJson(std::move(json), title)) {
+      titles_.push_back(std::move(title));
     }
   }
 }

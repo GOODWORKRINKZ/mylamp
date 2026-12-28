@@ -30,16 +30,12 @@ LiveApiResponse makeInvalidJsonResponse() {
   return makeDiagnosticResponse(400, diagnostics);
 }
 
-bool takeRequest(std::string body, lamp::live::LiveRequest& request) {
-  return lamp::live::parseLiveRequestJson(body, request);
-}
-
 }  // namespace
 
 LiveApiResponse handleLiveValidateRequest(lamp::live::runtime::LiveProgramService& runtimeService,
                                           std::string body) {
   lamp::live::LiveRequest request;
-  if (!takeRequest(std::move(body), request)) {
+  if (!lamp::live::parseLiveRequestJson(std::move(body), request)) {
     return makeInvalidJsonResponse();
   }
 
@@ -54,7 +50,7 @@ LiveApiResponse handleLiveValidateRequest(lamp::live::runtime::LiveProgramServic
 LiveApiResponse handleLiveRunRequest(lamp::live::runtime::LiveProgramService& runtimeService,
                                      lamp::live::PictureMemory& pictureMemory, std::string body) {
   lamp::live::LiveRequest request;
-  if (!takeRequest(std::move(body), request)) {
+  if (!lamp::live::parseLiveRequestJson(std::move(body), request)) {
     return makeInvalidJsonResponse();
   }
 
@@ -64,7 +60,7 @@ LiveApiResponse handleLiveRunRequest(lamp::live::runtime::LiveProgramService& ru
   }
   // A lamp that was switched off comes back with the picture it had before that.
   if (!runtimeService.isDark()) {
-    pictureMemory.choose({lamp::live::Picture::Kind::kSource, request.source});
+    pictureMemory.choose({lamp::live::Picture::Kind::kSource, std::move(request.source)});
   }
 
   return makeDiagnosticResponse(200, diagnostics);

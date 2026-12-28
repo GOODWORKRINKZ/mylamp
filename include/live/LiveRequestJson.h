@@ -12,7 +12,8 @@ struct LiveRequest {
   std::string presetName;
 };
 
-bool parseLiveRequestJson(const std::string& json, LiveRequest& request);
+// Reads the text in its own memory: hand it over with std::move() and there is no second copy.
+bool parseLiveRequestJson(std::string json, LiveRequest& request);
 std::string buildDiagnosticResponseJson(bool ok, const std::vector<Diagnostic>& diagnostics);
 
 }  // namespace lamp::live

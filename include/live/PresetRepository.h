@@ -8,13 +8,6 @@
 
 namespace lamp::live {
 
-// What a list of presets shows: everything but the programs themselves.
-struct PresetTitle {
-  std::string id;
-  std::string name;
-  std::string updatedAt;
-};
-
 class PresetRepository {
  public:
   explicit PresetRepository(storage::IFileStore& fileStore);

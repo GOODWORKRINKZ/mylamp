@@ -29,8 +29,8 @@ def build(name, *flags):
     return (run.BUILD / "firmware.bin").read_bytes()
 
 
-def ask(path, body=None, headers=None, timeout=20):
-    request = urllib.request.Request(LAMP + path, data=body, headers=headers or {})
+def ask(path, body=None, headers=None, timeout=20, method=None):
+    request = urllib.request.Request(LAMP + path, data=body, headers=headers or {}, method=method)
     try:
         with urllib.request.urlopen(request, timeout=timeout) as answer:
             return answer.status, json.load(answer)

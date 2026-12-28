@@ -50,8 +50,11 @@ std::string trimPlaylistPath(const std::string& uri) {
   return uri.substr(std::char_traits<char>::length(kPrefix));
 }
 
+// A preset comes with its program, and WebServer::send() would make one more copy of it.
 void sendPresetApiResponse(WebServer& server, const PresetApiResponse& response) {
-  server.send(response.statusCode, "application/json", response.body.c_str());
+  server.setContentLength(response.body.size());
+  server.send(response.statusCode, "application/json", "");
+  server.sendContent(response.body.c_str(), response.body.size());
 }
 
 void sendPlaylistApiResponse(WebServer& server, const PlaylistApiResponse& response) {
@@ -545,7 +548,7 @@ void LampWebServer::handlePutPreset() {
 
   std::string body;
   if (!takeBody(body)) return;
-  sendPresetApiResponse(server_, handlePutPresetRequest(*presetRepository_, presetId, body));
+  sendPresetApiResponse(server_, handlePutPresetRequest(*presetRepository_, presetId, std::move(body)));
 }
 
 void LampWebServer::handleListPlaylists() {
@@ -592,7 +595,7 @@ void LampWebServer::handlePresetByPath() {
     if (server_.method() == HTTP_PUT) {
       std::string body;
       if (!takeBody(body)) return;
-      sendPresetApiResponse(server_, handlePutPresetRequest(*presetRepository_, suffix, body));
+      sendPresetApiResponse(server_, handlePutPresetRequest(*presetRepository_, suffix, std::move(body)));
       return;
     }
     if (server_.method() == HTTP_DELETE) {

@@ -6,6 +6,10 @@ namespace lamp::storage {
 
 namespace {
 
+// A text on its way into a file. The power may go off and the storage may be full: until all of
+// it is written, the file is the way it was.
+constexpr const char* kUnfinishedPath = "/unfinished";
+
 std::string parentDirectoryForPath(const std::string& path) {
   const std::string::size_type lastSlash = path.find_last_of('/');
   if (lastSlash == std::string::npos || lastSlash == 0) {
@@ -36,14 +40,22 @@ bool LittleFsFileStore::writeText(const std::string& path, const std::string& co
     return false;
   }
 
-  File file = filesystem_.open(path.c_str(), FILE_WRITE);
+  File file = filesystem_.open(kUnfinishedPath, FILE_WRITE);
   if (!file) {
     return false;
   }
 
   const size_t bytesWritten = file.print(content.c_str());
   file.close();
-  return bytesWritten == content.length();
+  // What did not fit shows only once the file is closed: ask how much of it there is.
+  file = filesystem_.open(kUnfinishedPath, FILE_READ);
+  const bool isWhole = file && bytesWritten == content.length() && file.size() == content.length();
+  file.close();
+  if (isWhole && filesystem_.rename(kUnfinishedPath, path.c_str())) {
+    return true;
+  }
+  filesystem_.remove(kUnfinishedPath);
+  return false;
 }
 
 bool LittleFsFileStore::readText(const std::string& path, std::string& content) const {
