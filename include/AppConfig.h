@@ -3,41 +3,25 @@
 #include <stddef.h>
 #include <stdint.h>
 
+// Panels, pins and names belong to a board, and the lamp is the first of them. A product with
+// other panels takes this engine and brings its own: -D APP_BOARD_PROFILE='"MyBoard.h"'.
+#ifdef APP_BOARD_PROFILE
+#include APP_BOARD_PROFILE
+#else
+#include "boards/CylinderC3.h"
+#endif
+
 namespace lamp::config {
 
-// ═══════════════════════════════════════════════════════════════════════════
-//  Физическая раскладка LED-панелей
-// ═══════════════════════════════════════════════════════════════════════════
-//
-//  Две панели 16×16, рядом друг с другом, скручены в цилиндр.
-//  Панель 0 → первая на линии данных, панель 1 → вторая.
-//
-//  Логическая система координат (после XY-swap):
-//    X = 0..15   — высота цилиндра (вдоль оси), НЕ зациклена
-//    Y = 0..31   — окружность цилиндра, ЗАЦИКЛЕНА (y=0 сосед y=31)
-//
-//  Чтобы изменить раскладку — правь MatrixLayout.cpp (PanelLayout).
-//  Чтобы поменять оси местами — правь kLogicalWidth/Height и
-//  renderSpritePixel() в Executor.cpp.
-
-static constexpr uint8_t kPanelWidth = 16;
-static constexpr uint8_t kPanelHeight = 16;
-static constexpr uint8_t kPanelCount = 2;
-static constexpr uint8_t kLogicalWidth = kPanelWidth;              // X = высота (16)
-static constexpr uint8_t kLogicalHeight = kPanelHeight * kPanelCount;  // Y = окружность (32)
+static constexpr uint8_t kPanelCount = sizeof(kPanels) / sizeof(kPanels[0]);
+// X goes down the canvas, Y goes along it.
+static constexpr uint8_t kLogicalWidth = kPanelWidth;
+static constexpr uint8_t kLogicalHeight = kPanelHeight * kPanelCount;
 static constexpr uint16_t kPixelCount = kLogicalWidth * kLogicalHeight;
 
-static constexpr uint8_t kLedDataPin = 2;
-static constexpr uint8_t kI2cSdaPin = 8;
-static constexpr uint8_t kI2cSclPin = 9;
 static constexpr uint16_t kI2cTimeoutMs = 100;
 
-static constexpr uint8_t kDefaultBrightness = 32;
-static constexpr uint8_t kMaxBrightness = 96;
-
-static constexpr char kAccessPointPrefix[] = "MYLAMP";
 static constexpr char kAccessPointPassword[] = "12345678";
-static constexpr char kHostName[] = "mylamp";  // http://mylamp.local
 static constexpr char kTimeZone[] = "UTC0";
 
 static constexpr uint32_t kWiFiTickIntervalMs = 250;

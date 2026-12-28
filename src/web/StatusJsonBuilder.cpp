@@ -1,5 +1,6 @@
 #include "web/StatusJsonBuilder.h"
 
+#include "AppConfig.h"
 #include "web/JsonText.h"
 
 namespace lamp::web {
@@ -40,6 +41,13 @@ std::string buildStatusJson(const StatusSnapshot& snapshot) {
   appendText(fields, "channel", snapshot.channel);
   appendText(fields, "board", snapshot.board);
   appendText(fields, "hardwareType", snapshot.hardwareType);
+  appendText(fields, "product", lamp::config::kProductName);
+  appendCount(fields, "canvasWidth", lamp::config::kLogicalHeight);
+  appendCount(fields, "canvasHeight", lamp::config::kLogicalWidth);
+  appendBool(fields, "canvasIsRound", lamp::config::kCanvasIsRound);
+  if (!snapshot.guest.empty()) {
+    appendRaw(fields, "guest", snapshot.guest);
+  }
   appendText(fields, "updateChannel", snapshot.updateChannel);
   appendText(fields, "updateState", snapshot.updateState);
   appendText(fields, "availableVersion", snapshot.availableVersion);

@@ -104,9 +104,13 @@ def write_header(output_file, dist_dir, placeholders, demo_presets=()):
 
 
 def main():
+    # A product built on this engine keeps it in a folder of its own and says where:
+    # custom_engine_dir in platformio.ini. The page comes from the engine, the pictures and
+    # the header with all of it belong to the product.
     project_dir = Path(env["PROJECT_DIR"])
-    frontend_dir = project_dir / "frontend"
-    dist_dir = project_dir / "resources" / "dist"
+    engine_dir = project_dir / env.GetProjectOption("custom_engine_dir", ".")
+    frontend_dir = engine_dir / "frontend"
+    dist_dir = engine_dir / "resources" / "dist"
     output_file = project_dir / "include" / "embedded_resources.h"
 
     placeholders = {
@@ -114,6 +118,11 @@ def main():
         "CHANNEL": get_cpp_define("APP_CHANNEL", "local"),
         "BOARD": get_cpp_define("APP_BOARD", "unknown-board"),
         "HARDWARE_TYPE": get_cpp_define("APP_HARDWARE_TYPE", "unknown-hardware"),
+        "PRODUCT_TITLE": env.GetProjectOption("custom_product_title", "MYLAMP"),
+        "PRODUCT_HOST": env.GetProjectOption("custom_product_host", "mylamp"),
+        "CANVAS_COLUMNS": env.GetProjectOption("custom_canvas_columns", "32"),
+        "CANVAS_ROWS": env.GetProjectOption("custom_canvas_rows", "16"),
+        "CANVAS_IS_ROUND": env.GetProjectOption("custom_canvas_is_round", "yes"),
     }
 
     ensure_frontend_build(frontend_dir, dist_dir)

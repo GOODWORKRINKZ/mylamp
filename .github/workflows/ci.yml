@@ -39,7 +39,7 @@ jobs:
         run: pip install platformio==6.1.18
 
       - name: Run native tests
-        run: pio test -e native-test
+        run: pio test -e native-test -e native-flat
 
   firmware-build:
     runs-on: ubuntu-latest

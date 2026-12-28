@@ -31,6 +31,8 @@ constexpr int32_t kCanvasWidthInt = lamp::config::kLogicalHeight;   // 32
 constexpr int32_t kCanvasHeightInt = lamp::config::kLogicalWidth;   // 16
 constexpr float kCanvasWidth = static_cast<float>(kCanvasWidthInt);
 constexpr float kCanvasHeight = static_cast<float>(kCanvasHeightInt);
+// What x can be shifted by without a change to the picture; a flat canvas has no such shift.
+constexpr float kCanvasPeriod = lamp::config::kCanvasIsRound ? kCanvasWidth : 0.0f;
 
 // Value noise repeats every kNoiseLatticePeriod units along each axis. The period is far
 // beyond anything visible and lets the executor reduce unbounded arguments such as t * k
@@ -178,11 +180,13 @@ inline float valueNoise(float x, float y, float z) {
   return front + (back - front) * tz;
 }
 
-// Distance on the cylinder: x wraps around the circumference, y is linear.
-inline float cylinderDistance(float x1, float y1, float x2, float y2) {
+// Distance on the canvas. On a round one x goes the shorter way around, y is linear.
+inline float canvasDistance(float x1, float y1, float x2, float y2) {
   float dx = std::fabs(x1 - x2);
-  dx = dx - kCanvasWidth * std::floor(dx / kCanvasWidth);
-  if (dx > kCanvasWidth * 0.5f) dx = kCanvasWidth - dx;
+  if (lamp::config::kCanvasIsRound) {
+    dx = dx - kCanvasWidth * std::floor(dx / kCanvasWidth);
+    if (dx > kCanvasWidth * 0.5f) dx = kCanvasWidth - dx;
+  }
   const float dy = y1 - y2;
   return std::sqrt(dx * dx + dy * dy);
 }
@@ -321,7 +325,7 @@ inline float evaluateOp(const ExpressionNode& node, const float* values, const P
     case ExpressionOp::kNoise:
       return valueNoise(child(0), child(1), child(2));
     case ExpressionOp::kDist:
-      return cylinderDistance(child(0), child(1), child(2), child(3));
+      return canvasDistance(child(0), child(1), child(2), child(3));
     case ExpressionOp::kRandom:
     case ExpressionOp::kRandf: {
       const float maxValue = child(0);
@@ -578,14 +582,17 @@ inline Fixed valueNoiseFixed(Fixed x, Fixed y, Fixed z) {
   return lerp(front, back, tz);
 }
 
-inline Fixed cylinderDistanceFixed(Fixed x1, Fixed y1, Fixed x2, Fixed y2) {
+inline Fixed canvasDistanceFixed(Fixed x1, Fixed y1, Fixed x2, Fixed y2) {
   constexpr int64_t kWidth = static_cast<int64_t>(kCanvasWidthInt) * kFixedOne;
   int64_t dx = static_cast<int64_t>(x1) - x2;
   if (dx < 0) dx = -dx;
-  dx &= kWidth - 1;  // kWidth is a power of two
-  if (dx > kWidth / 2) dx = kWidth - dx;
+  if (lamp::config::kCanvasIsRound) {
+    dx &= kWidth - 1;  // kWidth is a power of two
+    if (dx > kWidth / 2) dx = kWidth - dx;
+  }
+  dx = saturateFixed(dx);
   const int64_t dy = saturateFixed(static_cast<int64_t>(y1) - y2);
-  // Q24 sum: dx² ≤ 2^32, dy² ≤ 2^62 → fits in uint64_t.
+  // Q24 sum: dx² ≤ 2^62, dy² ≤ 2^62 → fits in uint64_t.
   const uint64_t sum = static_cast<uint64_t>(dx * dx) + static_cast<uint64_t>(dy * dy);
   return saturateFixed(static_cast<int64_t>(isqrt64(sum)));
 }
@@ -740,7 +747,7 @@ inline Fixed evaluateOpFixed(const ExpressionNode& node, const Fixed* values, co
     case ExpressionOp::kNoise:
       return valueNoiseFixed(child(0), child(1), child(2));
     case ExpressionOp::kDist:
-      return cylinderDistanceFixed(child(0), child(1), child(2), child(3));
+      return canvasDistanceFixed(child(0), child(1), child(2), child(3));
     case ExpressionOp::kRandom:
     case ExpressionOp::kRandf: {
       const Fixed maxValue = child(0);

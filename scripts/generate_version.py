@@ -73,4 +73,4 @@ env.AppendUnique(
     ]
 )
 
-print("Building mylamp version:", version, "channel:", channel)
+print("Building version:", version, "channel:", channel)

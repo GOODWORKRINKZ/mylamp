@@ -91,12 +91,14 @@ void FrameBuffer::fillRect(int16_t x, int16_t y, uint8_t w, uint8_t h, Rgb color
 }
 
 void FrameBuffer::drawLine(int16_t x0, int16_t y0, int16_t x1, int16_t y1, Rgb color) {
-  // On a cylinder, choose the shorter direction around circumference (Y axis).
+  // On a round canvas, choose the shorter direction around the circumference (Y axis).
   const int16_t h = static_cast<int16_t>(layout_.colCount());  // circumference
   int16_t rawDy = y1 - y0;
   int16_t wrapDy = rawDy;
-  if (rawDy > h / 2)       wrapDy = rawDy - h;
-  else if (rawDy < -h / 2) wrapDy = rawDy + h;
+  if (config::kCanvasIsRound) {
+    if (rawDy > h / 2)       wrapDy = rawDy - h;
+    else if (rawDy < -h / 2) wrapDy = rawDy + h;
+  }
 
   int16_t dx = abs(x1 - x0);
   int16_t dy = -abs(wrapDy);

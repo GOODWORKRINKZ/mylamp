@@ -6,6 +6,8 @@
 
 #include <tuple>
 
+#include "AppConfig.h"
+
 namespace lamp::update {
 
 namespace {
@@ -70,7 +72,8 @@ bool isReleaseEligible(JsonObjectConst release, bool stableChannel) {
 // other flash offsets and must never be written into an OTA slot.
 std::string applicationAssetName(const std::string& hardwareType, const std::string& version,
                                  bool stableChannel) {
-  return "mylamp-" + hardwareType + "-" + version + (stableChannel ? "-release.bin" : ".bin");
+  return std::string(config::kProductName) + "-" + hardwareType + "-" + version +
+         (stableChannel ? "-release.bin" : ".bin");
 }
 
 bool isStableChannel(const std::string& channel) {

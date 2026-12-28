@@ -971,9 +971,9 @@ void annotateFixedBoundary(CompiledProgram& compiled) {
         constrain(c[2], p);
         break;
       case ExpressionOp::kDist:
-        constrain(c[0], kCanvasWidth);
+        constrain(c[0], kCanvasPeriod);
         constrain(c[1], 0.0f);
-        constrain(c[2], kCanvasWidth);
+        constrain(c[2], kCanvasPeriod);
         constrain(c[3], 0.0f);
         break;
       default:

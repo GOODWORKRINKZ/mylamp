@@ -1653,11 +1653,11 @@ void test_fixed_noise_dist_sqrt_match_float() {
     TEST_ASSERT_FLOAT_WITHIN(0.004f, expected, actual);
     TEST_ASSERT_TRUE(actual >= 0.0f && actual <= 1.0f);
   }
-  TEST_ASSERT_EQUAL_INT32(kFixedOne, cylinderDistanceFixed(toFixed(31.0f), 0, 0, 0));
-  TEST_ASSERT_FLOAT_WITHIN(0.002f, cylinderDistance(3.5f, 2.0f, 10.0f, 7.0f),
-                           fromFixed(cylinderDistanceFixed(toFixed(3.5f), toFixed(2.0f), toFixed(10.0f), toFixed(7.0f))));
-  TEST_ASSERT_FLOAT_WITHIN(0.002f, cylinderDistance(30.0f, 15.0f, 2.0f, 0.0f),
-                           fromFixed(cylinderDistanceFixed(toFixed(30.0f), toFixed(15.0f), toFixed(2.0f), 0)));
+  TEST_ASSERT_EQUAL_INT32(kFixedOne, canvasDistanceFixed(toFixed(31.0f), 0, 0, 0));
+  TEST_ASSERT_FLOAT_WITHIN(0.002f, canvasDistance(3.5f, 2.0f, 10.0f, 7.0f),
+                           fromFixed(canvasDistanceFixed(toFixed(3.5f), toFixed(2.0f), toFixed(10.0f), toFixed(7.0f))));
+  TEST_ASSERT_FLOAT_WITHIN(0.002f, canvasDistance(30.0f, 15.0f, 2.0f, 0.0f),
+                           fromFixed(canvasDistanceFixed(toFixed(30.0f), toFixed(15.0f), toFixed(2.0f), 0)));
   TEST_ASSERT_EQUAL_INT32(4 * kFixedOne, sqrtFixed(16 * kFixedOne));
   TEST_ASSERT_FLOAT_WITHIN(0.001f, std::sqrt(2.0f), fromFixed(sqrtFixed(2 * kFixedOne)));
   TEST_ASSERT_FLOAT_WITHIN(0.5f, std::sqrt(400000.0f), fromFixed(sqrtFixed(toFixed(400000.0f))));

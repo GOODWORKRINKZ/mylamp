@@ -1,5 +1,7 @@
 #include "update/FirmwareImageInspector.h"
 
+#include "AppConfig.h"
+
 namespace lamp::update {
 
 namespace {
@@ -11,7 +13,6 @@ constexpr size_t kMarkLength = sizeof(kHardwareMark) - 1U;
 // segment, then the application descriptor, which a bootloader image does not have.
 constexpr uint8_t kImageMagic = 0xE9;
 constexpr size_t kChipIdOffset = 12;
-constexpr uint32_t kChipIdEsp32C3 = 5;
 constexpr size_t kDescriptorOffset = 32;
 constexpr uint32_t kDescriptorMagic = 0xABCD5432UL;
 
@@ -73,7 +74,7 @@ const char* FirmwareImageInspector::headerError() const {
   if (!headerComplete() || header_[0] != kImageMagic) {
     return "firmware-bad-header";
   }
-  if (readLittleEndian(header_ + kChipIdOffset, 2) != kChipIdEsp32C3) {
+  if (readLittleEndian(header_ + kChipIdOffset, 2) != config::kImageChipId) {
     return "firmware-other-chip";
   }
   if (readLittleEndian(header_ + kDescriptorOffset, 4) != kDescriptorMagic) {
