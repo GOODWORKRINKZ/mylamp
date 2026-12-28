@@ -10,7 +10,7 @@ namespace lamp::live {
 
 namespace {
 
-constexpr size_t kJsonSlack = 128;
+constexpr size_t kStructureBytes = 128;  // the texts themselves stay outside of the documents
 
 const char* keyOf(Picture::Kind kind) {
   switch (kind) {
@@ -27,18 +27,19 @@ const char* keyOf(Picture::Kind kind) {
 }
 
 std::string buildPictureJson(const Picture& picture) {
-  StaticJsonDocument<kJsonSlack> document;
+  StaticJsonDocument<kStructureBytes> document;
   document[keyOf(picture.kind)] = picture.content.c_str();  // points at the text, copies nothing
 
   std::string json;
+  json.reserve(measureJson(document));
   serializeJson(document, json);
   return json;
 }
 
-Picture parsePictureJson(const std::string& json) {
+Picture parsePictureJson(std::string json) {
   Picture picture;
-  DynamicJsonDocument document(json.size() + kJsonSlack);
-  if (deserializeJson(document, json) != DeserializationError::Ok) {
+  StaticJsonDocument<kStructureBytes> document;
+  if (json.empty() || deserializeJson(document, &json[0]) != DeserializationError::Ok) {
     return picture;
   }
 
@@ -68,7 +69,7 @@ Picture PictureMemory::recall() {
   if (!fileStore_.readText(storage::kLastPicturePath, text)) {
     return Picture();
   }
-  Picture picture = parsePictureJson(text);
+  Picture picture = parsePictureJson(std::move(text));
   if (picture.kind == Picture::Kind::kNone ||
       !fileStore_.writeText(storage::kPictureTrialPath, "1")) {
     return Picture();
@@ -102,11 +103,12 @@ void PictureMemory::settle() {
   counting_ = false;
   if (chosen_.kind != Picture::Kind::kNone) {
     const std::string json = buildPictureJson(chosen_);
+    chosen_ = Picture();  // makes room for the text it is compared with
     std::string written;
     if (!fileStore_.readText(storage::kLastPicturePath, written) || written != json) {
+      written = std::string();
       fileStore_.writeText(storage::kLastPicturePath, json);
     }
-    chosen_ = Picture();
   }
   if (onTrial_) {
     fileStore_.remove(storage::kPictureTrialPath);

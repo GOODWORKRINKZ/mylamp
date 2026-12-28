@@ -2,12 +2,14 @@
 
 #include <ArduinoJson.h>
 
+#include <utility>
+
 namespace lamp::live {
 
 namespace {
 
-// Capacity follows the payload: the source text dominates, metadata is small.
-constexpr size_t kPresetJsonSlack = 768;
+// The texts stay outside of the document: this is room for its structure alone.
+constexpr size_t kStructureBytes = 1024;
 
 bool readRequiredString(JsonVariantConst variant, std::string& output) {
   if (!variant.is<const char*>()) {
@@ -18,75 +20,108 @@ bool readRequiredString(JsonVariantConst variant, std::string& output) {
   return !output.empty();
 }
 
+bool readOptionalString(JsonObjectConst root, const char* key, std::string& output) {
+  if (root.containsKey(key) && !root[key].is<const char*>()) {
+    return false;
+  }
+
+  output = root[key] | "";
+  return true;
+}
+
+// The document points into `json` and must not outlive it.
+bool readInPlace(std::string& json, JsonDocument& document) {
+  return !json.empty() && deserializeJson(document, &json[0]) == DeserializationError::Ok;
+}
+
+bool readContent(JsonObjectConst root, PresetModel& preset) {
+  if (!readRequiredString(root["name"], preset.name) || !readRequiredString(root["source"], preset.source) ||
+      !readOptionalString(root, "createdAt", preset.createdAt) ||
+      !readOptionalString(root, "updatedAt", preset.updatedAt)) {
+    return false;
+  }
+
+  for (JsonVariantConst tag : root["tags"].as<JsonArrayConst>()) {
+    if (!tag.is<const char*>()) {
+      return false;
+    }
+    preset.tags.push_back(tag.as<const char*>());
+  }
+
+  JsonVariantConst brightnessCap = root["options"]["brightnessCap"];
+  if (!brightnessCap.isNull() && !brightnessCap.is<float>()) {
+    return false;
+  }
+  preset.options.brightnessCap = brightnessCap | 1.0f;
+  return true;
+}
+
 }  // namespace
 
 std::string buildPresetJson(const PresetModel& preset) {
-  size_t capacity = preset.source.size() + preset.id.size() + preset.name.size() + kPresetJsonSlack;
-  for (const std::string& tag : preset.tags) {
-    capacity += tag.size() + 16;
-  }
-  DynamicJsonDocument document(capacity);
-  document["id"] = preset.id;
-  document["name"] = preset.name;
-  document["source"] = preset.source;
-  document["createdAt"] = preset.createdAt;
-  document["updatedAt"] = preset.updatedAt;
+  DynamicJsonDocument document(kStructureBytes + JSON_ARRAY_SIZE(preset.tags.size()));
+  document["id"] = preset.id.c_str();
+  document["name"] = preset.name.c_str();
+  document["source"] = preset.source.c_str();
+  document["createdAt"] = preset.createdAt.c_str();
+  document["updatedAt"] = preset.updatedAt.c_str();
 
   JsonArray tags = document.createNestedArray("tags");
   for (const std::string& tag : preset.tags) {
-    tags.add(tag);
+    tags.add(tag.c_str());
   }
 
   JsonObject options = document.createNestedObject("options");
   options["brightnessCap"] = preset.options.brightnessCap;
 
   std::string json;
+  json.reserve(measureJson(document));  // a string that grows step by step takes twice as much
   serializeJson(document, json);
   return json;
 }
 
-bool parsePresetJson(const std::string& json, PresetModel& preset) {
-  DynamicJsonDocument document(json.size() + kPresetJsonSlack);
-  if (deserializeJson(document, json) != DeserializationError::Ok) {
+bool parsePresetJson(std::string json, PresetModel& preset) {
+  DynamicJsonDocument document(kStructureBytes);
+  if (!readInPlace(json, document)) {
     return false;
   }
 
-  JsonObjectConst root = document.as<JsonObjectConst>();
   PresetModel parsed;
+  const JsonObjectConst root = document.as<JsonObjectConst>();
+  if (!readRequiredString(root["id"], parsed.id) || !readContent(root, parsed)) {
+    return false;
+  }
+
+  preset = std::move(parsed);
+  return true;
+}
+
+bool parsePresetRequestJson(std::string json, const std::string& id, PresetModel& preset) {
+  DynamicJsonDocument document(kStructureBytes);
+  PresetModel parsed;
+  parsed.id = id;
+  if (!readInPlace(json, document) || !readContent(document.as<JsonObjectConst>(), parsed)) {
+    return false;
+  }
+
+  preset = std::move(parsed);
+  return true;
+}
+
+bool parsePresetTitleJson(std::string json, PresetTitle& title) {
+  DynamicJsonDocument document(kStructureBytes);
+  if (!readInPlace(json, document)) {
+    return false;
+  }
+
+  PresetTitle parsed;
+  const JsonObjectConst root = document.as<JsonObjectConst>();
   if (!readRequiredString(root["id"], parsed.id) || !readRequiredString(root["name"], parsed.name) ||
-      !readRequiredString(root["source"], parsed.source)) {
+      !root["source"].is<const char*>() || !readOptionalString(root, "updatedAt", parsed.updatedAt)) {
     return false;
   }
 
-  if (root.containsKey("createdAt") && !root["createdAt"].is<const char*>()) {
-    return false;
-  }
-  if (root.containsKey("updatedAt") && !root["updatedAt"].is<const char*>()) {
-    return false;
-  }
-  parsed.createdAt = root["createdAt"] | "";
-  parsed.updatedAt = root["updatedAt"] | "";
-
-  JsonArrayConst tags = root["tags"].as<JsonArrayConst>();
-  if (!tags.isNull()) {
-    for (JsonVariantConst tag : tags) {
-      if (!tag.is<const char*>()) {
-        return false;
-      }
-      parsed.tags.push_back(tag.as<const char*>());
-    }
-  }
-
-  JsonObjectConst options = root["options"].as<JsonObjectConst>();
-  if (!options.isNull()) {
-    if (options.containsKey("brightnessCap") && !options["brightnessCap"].is<float>() &&
-        !options["brightnessCap"].is<double>() && !options["brightnessCap"].is<int>()) {
-      return false;
-    }
-    parsed.options.brightnessCap = options["brightnessCap"] | 1.0f;
-  }
-
-  preset = parsed;
+  title = std::move(parsed);
   return true;
 }
 

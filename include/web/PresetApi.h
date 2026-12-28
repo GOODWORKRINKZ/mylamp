@@ -17,8 +17,7 @@ PresetApiResponse handleListPresetsRequest(const lamp::live::PresetRepository& r
 PresetApiResponse handleGetPresetRequest(const lamp::live::PresetRepository& repository,
                                          const std::string& presetId);
 PresetApiResponse handlePutPresetRequest(lamp::live::PresetRepository& repository,
-                                         const std::string& presetId,
-                                         const std::string& body);
+                                         const std::string& presetId, std::string body);
 PresetApiResponse handleDeletePresetRequest(lamp::live::PresetRepository& repository,
                                             const std::string& presetId);
 PresetApiResponse handleActivatePresetRequest(
