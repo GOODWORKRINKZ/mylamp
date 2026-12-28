@@ -72,6 +72,19 @@ function testADrawingOverTheSeamIsStillSmall() {
   assert.deepStrictEqual(draw.boxOf([new Uint8Array(cells).fill(1)]), { left: 0, top: 0, width: 32, height: 16 });
 }
 
+function testTheFieldLiesAlongThePhone() {
+  assert.deepStrictEqual(draw.roomOn(844, 390), { width: 844, height: 390, isTurned: false });
+  assert.deepStrictEqual(draw.roomOn(390, 844), { width: 844, height: 390, isTurned: true });
+  // The field is 640 by 320 on the page; on the glass of an upright phone it stands on its side.
+  const flat = { left: 100, top: 35, right: 740 };
+  assert.deepStrictEqual(draw.placeOn(flat, 100, 35, false), [0, 0]);
+  assert.deepStrictEqual(draw.placeOn(flat, 740, 355, false), [640, 320]);
+  const turned = { left: 35, top: 100, right: 355 };
+  assert.deepStrictEqual(draw.placeOn(turned, 355, 100, true), [0, 0], "the first light is at the top right");
+  assert.deepStrictEqual(draw.placeOn(turned, 355, 740, true), [640, 0], "the first row goes down the glass");
+  assert.deepStrictEqual(draw.placeOn(turned, 35, 100, true), [0, 320], "the first column goes to the left");
+}
+
 function testTheOneThousandAndFirstPaintIsTheClosestOfTheKnown() {
   const many = Array.from({ length: draw.paintsMost }, (_, index) => `#0000${(index * 7).toString(16).padStart(2, "0")}`);
   assert.deepStrictEqual(draw.withPaint(["#ff0000"], "#ff0000"), { paints: ["#ff0000"], paint: 1 });
@@ -266,6 +279,7 @@ testOneStrokeIsRepeatedRoundTheLampAndInTheMirror();
 testPaintIsPouredUpToTheBorder();
 testAMovedDrawingGoesRoundAndFallsOffTheEdge();
 testADrawingOverTheSeamIsStillSmall();
+testTheFieldLiesAlongThePhone();
 testTheOneThousandAndFirstPaintIsTheClosestOfTheKnown();
 testUndoTakesBackAWholeStroke();
 testTwoDrawingsNeverShareAName();

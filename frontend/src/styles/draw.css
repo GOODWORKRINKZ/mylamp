@@ -133,6 +133,7 @@
   touch-action: none;
 }
 .draw__canvas[data-tool="move"] { cursor: move; }
+.draw__full, .draw-tool--leave { display: none; }
 
 .draw__under {
   display: flex;
@@ -358,6 +359,19 @@
   /* The tools are at the finger: right under the field. */
   .draw__place { display: contents; }
   .draw__board { flex: none; order: 1; margin: 0.5rem 0.5rem 0; }
+  .draw__full {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    order: 1;
+    margin: 0.5rem 0.5rem 0.1rem;
+    padding: 0.55rem;
+    background: rgba(255, 248, 236, 0.1);
+    color: #ffdcb5;
+    font-weight: 600;
+  }
+  .draw:not(.draw--close) #draw-turn-left, .draw:not(.draw--close) #draw-turn-right { display: none; }
   .draw__tools {
     order: 2;
     flex-direction: row;
@@ -381,7 +395,7 @@
   .draw__side { order: 6; border-left: 0; border-top: 1px solid var(--line); border-radius: 0 0 var(--radius) var(--radius); background: #fffaf2; }
 
   .draw__tools-gap { display: none; }
-  .draw-tool { flex: 1 0 auto; min-width: 2.5rem; padding: 0.35rem 0.1rem; color: #ffdcb5; font-size: 0.6rem; }
+  .draw-tool { flex: 1 0 auto; min-width: 2rem; padding: 0.35rem 0.1rem; color: #ffdcb5; font-size: 0.6rem; }
   .draw-tool--aside { flex: 0 1 auto; align-content: center; min-width: 1.9rem; }
   .draw-tool--aside span { display: none; }
   .draw-tool:hover { background: none; }
@@ -390,3 +404,72 @@
   .draw__choices { overflow: visible; }
   .draw__chips { grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); }
 }
+
+/* ===== THE WHOLE LAMP ON THE WHOLE PHONE ===== */
+.draw.draw--full {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 10;
+  display: grid;
+  grid-template: "tools board paints" minmax(0, 1fr) "under board paints" auto / 6.4rem minmax(0, 1fr) auto;
+  width: var(--room-width);
+  height: var(--room-height);
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  overflow: hidden;
+  background: #1d1511;
+}
+.draw.draw--turned { transform: translateX(var(--room-height)) rotate(90deg); transform-origin: 0 0; }
+.draw--full .draw__bar, .draw--full .draw__place { display: contents; }
+.draw--full .draw__name, .draw--full .draw__bar-actions, .draw--full .draw__full, .draw--full .draw__film,
+.draw--full .draw__side, .draw--full #draw-zoom, .draw--full .draw-stamps__own, .draw--full .draw__tools-gap,
+.draw--full .draw-tool span, .draw--full .draw-tool[data-tool="word"],
+.draw.draw--full #draw-turn-left, .draw.draw--full #draw-turn-right { display: none; }
+.draw--full .draw__told {
+  position: absolute;
+  bottom: 0.5rem;
+  left: 50%;
+  z-index: 1;
+  padding: 0.3rem 0.9rem;
+  border-radius: 999px;
+  background: #fffaf2;
+  transform: translateX(-50%);
+}
+.draw--full .draw__told:empty { display: none; }
+.draw--full .draw__board { grid-area: board; align-self: stretch; margin: 0.25rem 0.2rem; }
+.draw--full .draw__tools {
+  grid-area: tools;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: start;
+  gap: 0.15rem;
+  padding: 0.35rem 0.2rem 0 0.4rem;
+  border: 0;
+  background: none;
+  overflow: hidden auto;
+}
+.draw--full .draw-tool { min-width: 0; padding: 0.42rem 0; color: #ffdcb5; }
+.draw--full .draw-tool:hover { background: none; }
+.draw--full .draw-tool[aria-pressed="true"] { background: var(--accent); }
+.draw--full .draw-tool--leave { display: grid; order: -1; }
+.draw--full .draw__under { grid-area: under; padding: 0 0.2rem 0.4rem 0.4rem; }
+.draw--full .draw__options { gap: 0.3rem 0.15rem; margin: 0; }
+.draw--full .draw__group { gap: 0.15rem; }
+.draw--full .draw-option { min-width: 1.8rem; height: 2.2rem; padding: 0; }
+.draw--full #draw-all-frames { padding: 0 0.6rem; }
+.draw--full .draw__paints, .draw--full .draw-stamps {
+  grid-area: paints;
+  display: grid;
+  grid-template-columns: repeat(2, 2.2rem);
+  grid-template-rows: none;
+  grid-auto-flow: row;
+  align-content: start;
+  gap: 0.3rem 0.45rem;
+  padding: 0.45rem 0.6rem 0.45rem 0.35rem;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+}
+.draw--full .draw-stamp { width: 2.2rem; height: 2.2rem; font-size: 1.25rem; }
+.draw--full .draw__paints[hidden], .draw--full .draw-stamps[hidden] { display: none; }
