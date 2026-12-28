@@ -32,7 +32,7 @@ bool LiveProgramService::validateSource(const std::string& source,
 }
 
 bool LiveProgramService::runTemporary(const std::string& source,
-                                      std::vector<lamp::live::Diagnostic>& diagnostics) {
+                                      std::vector<lamp::live::Diagnostic>& diagnostics, bool continues) {
   diagnostics.clear();
 
   CompiledProgram program;
@@ -40,12 +40,13 @@ bool LiveProgramService::runTemporary(const std::string& source,
     return false;
   }
 
+  const bool hasBefore = state_.active;
   activeProgram_ = std::move(program);
   state_.active = true;
   state_.temporary = true;
   state_.autoplayActive = false;
   state_.activePresetId.clear();
-  restart();
+  restart(continues && hasBefore);
   return true;
 }
 
@@ -88,9 +89,16 @@ uint32_t LiveProgramService::revision() const {
   return revision_;
 }
 
-void LiveProgramService::restart() {
+bool LiveProgramService::continues() const {
+  return continues_;
+}
+
+void LiveProgramService::restart(bool continues) {
   ++revision_;
-  clockPending_ = true;
+  continues_ = continues;
+  if (!continues) {
+    clockPending_ = true;
+  }
 }
 
 bool LiveProgramService::render(const RuntimeContext& runtimeContext,

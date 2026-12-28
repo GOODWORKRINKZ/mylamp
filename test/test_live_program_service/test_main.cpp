@@ -159,6 +159,50 @@ void test_every_new_picture_is_noticed_and_a_faulty_one_is_not() {
   TEST_ASSERT_TRUE(service.revision() != again);
 }
 
+// Where the dot of a picture that moves a cell a second is at this moment.
+int dotAt(lamp::live::runtime::LiveProgramService& service, uint32_t nowMs) {
+  lamp::MatrixLayout layout;
+  lamp::FrameBuffer frameBuffer(layout);
+  lamp::live::runtime::RuntimeContext runtimeContext;
+  runtimeContext.nowMs = nowMs;
+  TEST_ASSERT_TRUE(service.render(runtimeContext, frameBuffer));
+  for (int16_t x = 0; x < 32; ++x) {
+    if (frameBuffer.getPixel(0, x).r != 0) return x;
+  }
+  return -1;
+}
+
+void test_a_stroke_more_does_not_start_the_picture_anew() {
+  const std::string moving =
+      "effect \"walk\"\n"
+      "sprite dot {\n"
+      "  bitmap \"\"\"\n"
+      "  #\n"
+      "  \"\"\"\n"
+      "}\n"
+      "layer dot1 {\n"
+      "  use dot\n"
+      "  x = t\n"
+      "}\n";
+  lamp::live::runtime::LiveProgramService service;
+  std::vector<lamp::live::Diagnostic> diagnostics;
+
+  TEST_ASSERT_TRUE(service.runTemporary(moving, diagnostics, true));
+  TEST_ASSERT_FALSE(service.continues());  // there was nothing before it
+  TEST_ASSERT_EQUAL_INT(0, dotAt(service, 1000U));
+  TEST_ASSERT_EQUAL_INT(5, dotAt(service, 6000U));
+
+  const uint32_t before = service.revision();
+  TEST_ASSERT_TRUE(service.runTemporary(moving, diagnostics, true));
+  TEST_ASSERT_TRUE(service.continues());
+  TEST_ASSERT_TRUE(service.revision() != before);
+  TEST_ASSERT_EQUAL_INT(6, dotAt(service, 7000U));
+
+  TEST_ASSERT_TRUE(service.runTemporary(moving, diagnostics));
+  TEST_ASSERT_FALSE(service.continues());
+  TEST_ASSERT_EQUAL_INT(0, dotAt(service, 8000U));
+}
+
 void test_clock_waits_for_the_time_and_its_second_line_for_a_sensor() {
   lamp::live::runtime::LiveProgramService service;
   std::vector<lamp::live::Diagnostic> diagnostics;
@@ -219,6 +263,7 @@ int main(int argc, char** argv) {
   RUN_TEST(test_stop_program_clears_active_state_and_rendering);
   RUN_TEST(test_manual_run_stops_autoplay_immediately);
   RUN_TEST(test_every_new_picture_is_noticed_and_a_faulty_one_is_not);
+  RUN_TEST(test_a_stroke_more_does_not_start_the_picture_anew);
   RUN_TEST(test_clock_waits_for_the_time_and_its_second_line_for_a_sensor);
   RUN_TEST(test_picture_on_the_lamp_gives_its_memory_to_the_new_one);
   return UNITY_END();

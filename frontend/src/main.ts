@@ -1,4 +1,7 @@
 import "./styles/app.css";
+import "./styles/draw.css";
+import { renderDrawPage } from "./draw/drawMarkup";
+import { DrawPage } from "./draw/drawPage";
 import { editorHelpSections } from "./editor/help";
 import { highlightLux } from "./editor/luxHighlight";
 import { starterSnippets, type StarterSnippet } from "./editor/snippets";
@@ -1103,6 +1106,7 @@ app.innerHTML = renderShellMarkup({
     .join(""),
   starterSnippetList: renderStarterSnippetList(),
   helpSections: renderHelpSections(),
+  drawPageMarkup: renderDrawPage(),
   powerControlMarkup: renderPowerControl(),
   networkModalMarkup: renderNetworkModal(),
   firmwareModalMarkup: renderFirmwareModal(),
@@ -1127,6 +1131,75 @@ const powerControl = new PowerControl({
 });
 const clockPanel = new ClockPanel(panelOptions);
 const firmwarePanel = new FirmwarePanel(panelOptions);
+const drawPage = new DrawPage({
+  headers: buildApiHeaders,
+  onLampChanged: () => {
+    void refreshStatus();
+    void loadPresetList();
+  },
+  openCode: (source) => {
+    setEditorValue(source);
+    activeEditingPresetId = "";
+    activeEditingEffectName = "";
+    setText("editor-hint", "Это рисунок, записанный словами. Поменяй число или цвет и нажми «Запустить».");
+    setMode("code");
+  },
+});
+
+/* ===== DRAWING OR CODE ===== */
+
+type PageMode = "draw" | "code";
+
+const modeStorageKey = "mylamp-mode";
+const drawPath = "/draw";
+
+function readMode(): PageMode {
+  if (window.location.pathname === drawPath) {
+    return "draw";
+  }
+  if (new URLSearchParams(window.location.search).has("code")) {
+    return "code";
+  }
+  try {
+    return localStorage.getItem(modeStorageKey) === "draw" ? "draw" : "code";
+  } catch {
+    return "code";
+  }
+}
+
+function setMode(mode: PageMode): void {
+  const codePage = document.getElementById("code-page");
+  if (codePage) {
+    codePage.hidden = mode !== "code";
+  }
+  document.body.dataset.mode = mode;
+  document.querySelectorAll<HTMLButtonElement>("[data-mode]").forEach((button) => {
+    button.setAttribute("aria-pressed", String(button.dataset.mode === mode));
+  });
+  if (mode === "draw") {
+    lampPreview?.stop();
+    drawPage.open();
+  } else {
+    drawPage.close();
+    lampPreview?.start();
+    scheduleFramePoll(0);
+    updateEditorHighlight();
+  }
+  try {
+    localStorage.setItem(modeStorageKey, mode);
+  } catch {
+    // The page opens in the other mode the next time, that is all.
+  }
+  const url = new URL(window.location.href);
+  url.pathname = mode === "draw" ? drawPath : "/";
+  window.history.replaceState({}, "", url);
+}
+
+function bindModeSwitch(): void {
+  document.querySelectorAll<HTMLButtonElement>("button[data-mode]").forEach((button) => {
+    button.addEventListener("click", () => setMode(button.dataset.mode === "draw" ? "draw" : "code"));
+  });
+}
 
 function setEditorValue(value: string): void {
   const editor = document.getElementById("editor-code") as HTMLTextAreaElement | null;
@@ -1543,7 +1616,7 @@ async function pollFrame(): Promise<void> {
   if (!lampPreview) {
     return;
   }
-  if (document.hidden || frameRequestInFlight || firmwarePanel.isBusy()) {
+  if (document.hidden || document.body.dataset.mode === "draw" || frameRequestInFlight || firmwarePanel.isBusy()) {
     scheduleFramePoll(500);
     return;
   }
@@ -1699,6 +1772,8 @@ bindEditorKeys();
 bindLiveToggle();
 bindBrightnessSlider();
 initPreview();
+bindModeSwitch();
+setMode(readMode());
 void loadDisplaySettings();
 window.setInterval(() => {
   // A lamp that is taking a new firmware answers nobody else, and one on its way to another

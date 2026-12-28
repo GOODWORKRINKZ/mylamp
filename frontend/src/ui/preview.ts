@@ -30,7 +30,8 @@ export class LampPreview {
   private dragLastX = 0;
   private dragMoved = false;
 
-  constructor(private readonly canvas: HTMLCanvasElement) {
+  // `keepsMode`: a click does not change the view, the place is made for one of them.
+  constructor(private readonly canvas: HTMLCanvasElement, keepsMode = false) {
     const context = canvas.getContext("2d");
     if (!context) {
       throw new Error("Canvas 2D context unavailable");
@@ -59,7 +60,7 @@ export class LampPreview {
     canvas.addEventListener("pointerup", release);
     canvas.addEventListener("pointercancel", release);
     canvas.addEventListener("click", () => {
-      if (this.dragMoved) return;
+      if (this.dragMoved || keepsMode) return;
       this.setMode(this.mode === "flat" ? "cylinder" : "flat");
       this.onModeChange?.(this.mode);
     });
@@ -78,6 +79,11 @@ export class LampPreview {
   setMode(mode: PreviewMode): void {
     this.mode = mode;
     this.draw();
+  }
+
+  // Turns the cylinder with this column to the viewer.
+  face(column: number): void {
+    this.rotation = -((column + 0.5) / PREVIEW_COLS) * Math.PI * 2;
   }
 
   setFrame(bytes: Uint8Array): void {

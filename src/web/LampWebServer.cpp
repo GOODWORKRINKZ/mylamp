@@ -185,6 +185,7 @@ void LampWebServer::setPowerCallbacks(PowerGetter getter, PowerSetter setter) {
 
 void LampWebServer::registerRoutes() {
   server_.on("/", [this]() { handleRoot(); });
+  server_.on("/draw", [this]() { handleRoot(); });  // the same page, opened where one draws
   server_.on("/favicon.svg", [this]() { handleFavicon(); });
   server_.on("/script.js", [this]() { handleScript(); });
   server_.on("/styles.css", [this]() { handleStyles(); });

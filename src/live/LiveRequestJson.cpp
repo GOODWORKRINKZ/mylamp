@@ -37,6 +37,7 @@ bool parseLiveRequestJson(std::string json, LiveRequest& request) {
     }
     parsed.presetName = root["presetName"].as<const char*>();
   }
+  parsed.continues = root["continues"] | false;
 
   request = std::move(parsed);
   return true;

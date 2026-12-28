@@ -241,7 +241,9 @@ void noticeNewPicture(unsigned long nowMs) {
   if (!g_power.isOn() && !g_liveProgramService.isDark()) {
     g_power.turnOn(nowMs);  // The playlist stands still while the lamp is off: somebody asked.
   }
-  g_crossfade.start(g_frameBuffer, nowMs);
+  if (!g_liveProgramService.continues()) {
+    g_crossfade.start(g_frameBuffer, nowMs);
+  }
 }
 
 void countFrame(unsigned long nowMs) {

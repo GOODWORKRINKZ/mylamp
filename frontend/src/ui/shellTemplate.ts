@@ -4,6 +4,7 @@ export type ShellTemplateOptions = {
   scenarioOptions: string;
   starterSnippetList: string;
   helpSections: string;
+  drawPageMarkup: string;
   powerControlMarkup: string;
   networkModalMarkup: string;
   firmwareModalMarkup: string;
@@ -17,6 +18,10 @@ export function renderShellMarkup(options: ShellTemplateOptions): string {
         <div class="shell__brand">
           <h1 class="shell__title">Моя Лампа</h1>
           <span class="shell__subtitle">Лайвкодинг огоньков</span>
+        </div>
+        <div class="mode-switch" role="group" aria-label="Чем заняться">
+          <button class="mode-switch__mode" type="button" data-mode="draw" aria-pressed="false">Рисовать</button>
+          <button class="mode-switch__mode" type="button" data-mode="code" aria-pressed="false">Код</button>
         </div>
         <div class="shell__header-actions">
           ${options.isDevServer ? `
@@ -40,7 +45,7 @@ export function renderShellMarkup(options: ShellTemplateOptions): string {
         </div>
       </header>
 
-      <div class="workspace">
+      <div class="workspace" id="code-page">
         <section class="workspace__editor">
           <div class="editor-bar">
             <div class="editor-bar__actions">
@@ -142,6 +147,7 @@ export function renderShellMarkup(options: ShellTemplateOptions): string {
           </div>
         </aside>
       </div>
+      ${options.drawPageMarkup}
 
       <footer class="statusbar" aria-label="Состояние лампы">
         <div class="statusbar__item"><span>Сборка</span><strong id="statusbar-build">-</strong></div>
