@@ -51,6 +51,12 @@ class Executor {
   mutable lamp::ScratchBuffer<int32_t> yCache_;  // per-row values of y-only shading nodes
   // The cells around one smooth layer, not the whole canvas: 64 × 64 of them would be 80 KB.
   mutable lamp::ScratchBuffer<SmoothCell> smoothCells_;
+  bool prepareSmoothCells(size_t count) const;
+  // Count rendered frames rather than milliseconds: offline playback may render at a fixed time.
+  static constexpr unsigned kRetryFrames = 16;
+  mutable unsigned retryInFrames_ = 0;
+  mutable size_t smallestRefusal_ = 0;
+  mutable bool usedDuringWait_ = false;
 };
 
 }  // namespace live::runtime

@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "FrameBuffer.h"
+#include "../support/AllocationLimit.h"
 #include "MatrixLayout.h"
 #include "live/runtime/LiveProgramService.h"
 #include "live/runtime/RuntimeContext.h"
@@ -119,6 +120,93 @@ void test_an_update_is_looked_for_by_the_name_of_the_product() {
   TEST_ASSERT_EQUAL_STRING("https://example.com/panel", info.assetUrl.c_str());
 }
 
+// The blue layer does not fit the test heap. The two red neighbours have different,
+// small footprints; the larger of the two is first encountered *after* the refusal.
+const char* mixedSmoothSizes() {
+  return R"LUX(effect "mixed smooth areas"
+sprite dot {
+  bitmap """
+  #
+  """
+}
+layer small {
+  use dot
+  x = 2.5
+  y = 2
+  color rgb(200, 0, 0)
+  smooth = 1
+  z = 1
+}
+layer large {
+  use dot
+  x = 8.5
+  y = 8
+  scale = 64
+  color rgb(0, 0, 200)
+  smooth = 1
+  z = 2
+}
+layer medium {
+  use dot
+  x = 20.5
+  y = 2
+  scale = 3
+  color rgb(200, 0, 0)
+  smooth = 1
+  z = 3
+}
+)LUX";
+}
+
+void test_a_large_layer_that_does_not_fit_does_not_reallocate_its_small_neighbours() {
+  const lamp::MatrixLayout layout;
+  lamp::FrameBuffer frame(layout);
+  lamp::live::runtime::LiveProgramService service;
+  std::vector<lamp::live::Diagnostic> diagnostics;
+  TEST_ASSERT_TRUE(service.runTemporary(mixedSmoothSizes(), diagnostics));
+
+  size_t grants, refusals;
+  bool correct = true;
+  {
+    const testheap::Limit onlySmallBuffers(1024);
+    for (uint32_t i = 0; i < 64; ++i) {
+      lamp::live::runtime::RuntimeContext context;
+      context.nowMs = 50 * i;
+      correct &= service.render(context, frame);
+      correct &= redAt(frame, 2, 2) == 100 && redAt(frame, 3, 2) == 100;
+      correct &= redAt(frame, 20, 2) == 100 && redAt(frame, 21, 2) == 200;
+      correct &= frame.getPixel(9, 8).b == 0 && frame.getPixel(9, 9).b == 200;
+    }
+    grants = testheap::granted;
+    refusals = testheap::refused;
+  }
+  TEST_ASSERT_TRUE(correct);
+  // One successful allocation per distinct small size, not one per frame.
+  TEST_ASSERT_EQUAL_UINT32(2, grants);
+  TEST_ASSERT_TRUE(refusals >= 1 && refusals <= 4);
+}
+
+void test_a_large_layer_recovers_its_soft_edge_after_memory_returns() {
+  const lamp::MatrixLayout layout;
+  lamp::FrameBuffer frame(layout);
+  lamp::live::runtime::LiveProgramService service;
+  std::vector<lamp::live::Diagnostic> diagnostics;
+  TEST_ASSERT_TRUE(service.runTemporary(mixedSmoothSizes(), diagnostics));
+
+  lamp::live::runtime::RuntimeContext context;
+  {
+    const testheap::Limit onlySmallBuffers(1024);
+    service.render(context, frame);
+  }
+  TEST_ASSERT_EQUAL_UINT8(0, frame.getPixel(9, 8).b);
+  // No restart, new command or wall clock is required for the full layer to be retried.
+  for (int i = 0; i < 16; ++i) service.render(context, frame);
+  TEST_ASSERT_EQUAL_UINT8(100, frame.getPixel(9, 8).b);
+  TEST_ASSERT_EQUAL_UINT8(200, frame.getPixel(9, 9).b);
+  TEST_ASSERT_EQUAL_UINT8(100, redAt(frame, 2, 2));
+  TEST_ASSERT_EQUAL_UINT8(100, redAt(frame, 20, 2));
+}
+
 }  // namespace
 
 int main(int, char**) {
@@ -131,5 +219,7 @@ int main(int, char**) {
   RUN_TEST(test_a_line_takes_the_straight_way);
   RUN_TEST(test_status_tells_what_the_canvas_is_like);
   RUN_TEST(test_an_update_is_looked_for_by_the_name_of_the_product);
+  RUN_TEST(test_a_large_layer_that_does_not_fit_does_not_reallocate_its_small_neighbours);
+  RUN_TEST(test_a_large_layer_recovers_its_soft_edge_after_memory_returns);
   return UNITY_END();
 }
