@@ -3,6 +3,7 @@
 #include "FrameBuffer.h"
 #include "MatrixLayout.h"
 #include "effects/Crossfade.h"
+#include "../support/AllocationLimit.h"
 
 using lamp::effects::Crossfade;
 
@@ -58,6 +59,34 @@ void test_without_a_start_nothing_is_blended() {
   expectColor(kNew, frame.getPixel(15, 31));
 }
 
+void test_without_room_for_a_copy_the_new_picture_simply_appears() {
+  lamp::FrameBuffer frame(g_layout);
+  frame.fill(kOld);
+  Crossfade crossfade;
+  {
+    const testheap::Limit noRoom(16);
+    crossfade.start(frame, 1000);
+    TEST_ASSERT_EQUAL_UINT32(1, testheap::refused);
+  }
+  frame.fill(kNew);
+  crossfade.blend(frame, 1000 + Crossfade::kDurationMs / 2);
+  expectColor(kNew, frame.getPixel(3, 7));
+}
+
+void test_a_change_during_a_fade_keeps_the_copy_it_has() {
+  lamp::FrameBuffer frame(g_layout);
+  frame.fill(kOld);
+  Crossfade crossfade;
+  crossfade.start(frame, 0);
+  frame.fill(kNew);
+  const testheap::Limit noMoreMemory(0);
+  crossfade.start(frame, 100);
+  TEST_ASSERT_EQUAL_UINT32(0, testheap::refused);
+  frame.fill(kOld);
+  crossfade.blend(frame, 100);
+  expectColor(kNew, frame.getPixel(3, 7));
+}
+
 }  // namespace
 
 int main(int, char**) {
@@ -65,5 +94,7 @@ int main(int, char**) {
   RUN_TEST(test_the_old_picture_melts_into_the_new_one);
   RUN_TEST(test_afterwards_the_frame_is_left_alone);
   RUN_TEST(test_without_a_start_nothing_is_blended);
+  RUN_TEST(test_without_room_for_a_copy_the_new_picture_simply_appears);
+  RUN_TEST(test_a_change_during_a_fade_keeps_the_copy_it_has);
   return UNITY_END();
 }

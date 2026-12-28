@@ -3,10 +3,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <vector>
-
 #include "AppConfig.h"
 #include "FrameBuffer.h"
+#include "ScratchBuffer.h"
 
 namespace lamp::live {
 
@@ -40,12 +39,15 @@ class PixelStream {
   void tidy(uint32_t nowMs);
 
  private:
+  // Three frames of the canvas. Without room for them the lamp keeps its own picture: a packet
+  // from the network must not restart it.
+  bool reserveFrames();
   void show(uint32_t nowMs);
   uint32_t progress(uint32_t nowMs) const;
 
-  std::vector<uint8_t> incoming_;  // empty while nobody is sending
-  std::vector<uint8_t> from_;
-  std::vector<uint8_t> to_;
+  ScratchBuffer<uint8_t> incoming_;  // without memory while nobody is sending
+  ScratchBuffer<uint8_t> from_;
+  ScratchBuffer<uint8_t> to_;
   uint32_t shownMs_ = 0;     // when the last frame was complete
   uint32_t heardMs_ = 0;     // when the last packet came
   uint32_t intervalMs_ = 0;  // between the last two frames

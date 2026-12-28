@@ -59,16 +59,24 @@ void PixelStream::take(const uint8_t* packet, size_t size, uint32_t nowMs) {
     return;
   }
   if (size <= header || offset >= kFrameBytes) return;
+  if (!reserveFrames()) return;
 
-  if (incoming_.empty()) incoming_.assign(kFrameBytes, 0);
   const size_t length = std::min({declared, size - header, kFrameBytes - offset});
   memcpy(incoming_.data() + offset, packet + header, length);
   if (push) show(nowMs);
 }
 
+bool PixelStream::reserveFrames() {
+  if (incoming_.reserve(kFrameBytes) && from_.reserve(kFrameBytes) && to_.reserve(kFrameBytes)) return true;
+  incoming_.release();
+  from_.release();
+  to_.release();
+  return false;
+}
+
 void PixelStream::show(uint32_t nowMs) {
   if (!isOn(nowMs)) {
-    from_ = incoming_;
+    memcpy(from_.data(), incoming_.data(), kFrameBytes);
     intervalMs_ = 0;
   } else {
     // What the lamp shows at this moment is where the way to the new frame begins.
@@ -78,7 +86,7 @@ void PixelStream::show(uint32_t nowMs) {
     }
     intervalMs_ = std::min(kLongestMeltMs, std::max(kShortestMeltMs, nowMs - shownMs_));
   }
-  to_ = incoming_;
+  memcpy(to_.data(), incoming_.data(), kFrameBytes);
   shownMs_ = nowMs;
   on_ = true;
 }
@@ -115,11 +123,11 @@ void PixelStream::draw(uint32_t nowMs, FrameBuffer& frame) const {
 }
 
 void PixelStream::tidy(uint32_t nowMs) {
-  if (incoming_.empty() || isOn(nowMs) || nowMs - heardMs_ < kSilenceMs) return;
+  if (incoming_.capacity() == 0 || isOn(nowMs) || nowMs - heardMs_ < kSilenceMs) return;
   on_ = false;
-  std::vector<uint8_t>().swap(incoming_);
-  std::vector<uint8_t>().swap(from_);
-  std::vector<uint8_t>().swap(to_);
+  incoming_.release();
+  from_.release();
+  to_.release();
 }
 
 }  // namespace lamp::live
