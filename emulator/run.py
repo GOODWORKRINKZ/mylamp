@@ -17,6 +17,7 @@ FLASH = CHIP / "flash.bin"
 FUSES = CHIP / "fuses.bin"
 LOG = CHIP / "log.txt"
 PORT = 8080
+STREAM_PORT = 4048  # DDP: frames that somebody else draws
 
 
 def make_chip():
@@ -53,7 +54,7 @@ def start_qemu():
             *("-drive", f"file={FLASH},if=mtd,format=raw"),
             *("-drive", f"file={FUSES},if=none,format=raw,id=fuses"),
             *("-global", "driver=nvram.esp32c3.efuse,property=drive,value=fuses"),
-            *("-nic", f"user,model=open_eth,hostfwd=tcp::{PORT}-:80"),
+            *("-nic", f"user,model=open_eth,hostfwd=tcp::{PORT}-:80,hostfwd=udp::{STREAM_PORT}-:{STREAM_PORT}"),
         ],
         stdin=subprocess.DEVNULL,
     )

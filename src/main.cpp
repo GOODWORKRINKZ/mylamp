@@ -19,6 +19,7 @@
 #include "effects/SolidColorEffect.h"
 #include "embedded_resources.h"
 #include "live/PictureMemory.h"
+#include "live/PixelStream.h"
 #include "live/PlaylistRepository.h"
 #include "live/runtime/LiveProgramService.h"
 #include "live/runtime/PlaylistScheduler.h"
@@ -26,6 +27,7 @@
 #include "network/InternetLink.h"
 #include "network/LampAnnouncement.h"
 #include "network/NetworkReport.h"
+#include "network/StreamSocket.h"
 #include "network/WiFiSupervisor.h"
 #include "live/runtime/RuntimeContext.h"
 #include "live/PresetRepository.h"
@@ -89,6 +91,8 @@ lamp::storage::LittleFsFileStore g_fileStore(LittleFS);
 lamp::live::PresetRepository g_presetRepository(g_fileStore);
 lamp::live::PlaylistRepository g_playlistRepository(g_fileStore);
 lamp::live::PictureMemory g_pictureMemory(g_fileStore);
+lamp::live::PixelStream g_pixelStream;
+lamp::network::StreamSocket g_streamSocket;
 lamp::network::ArduinoWiFiAdapter g_wifiAdapter;
 lamp::network::WiFiSupervisor g_wifi(g_wifiAdapter);
 lamp::network::LampAnnouncement g_announcement;
@@ -127,6 +131,7 @@ unsigned long g_networkChangeRequestedMs = 0;
 bool g_networkChangeRequested = false;
 bool g_restartRequested = false;
 bool g_wasLiveActive = false;
+bool g_wasStreaming = false;
 uint32_t g_shownRevision = 0;
 std::string g_liveErrorSummary;
 
@@ -212,8 +217,13 @@ void showUpdateProgress(size_t written, size_t total) {
 }
 
 void renderFrame(unsigned long nowMs) {
-  renderEffectPass(nowMs);
-  renderOverlayPass(nowMs);
+  if (g_pixelStream.isOn(nowMs)) {
+    g_pixelStream.draw(nowMs, g_frameBuffer);
+    g_lastRenderMs = nowMs;
+  } else {
+    renderEffectPass(nowMs);
+    renderOverlayPass(nowMs);
+  }
   g_crossfade.blend(g_frameBuffer, nowMs);
   commitFrame();
   g_lastDarkFrameMs = nowMs - lamp::config::kDarkFrameIntervalMs;  // The first one is due at once.
@@ -241,7 +251,26 @@ void noticeNewPicture(unsigned long nowMs) {
   if (!g_power.isOn() && !g_liveProgramService.isDark()) {
     g_power.turnOn(nowMs);  // The playlist stands still while the lamp is off: somebody asked.
   }
+  g_pixelStream.refuse(nowMs);  // The last word is with whoever has chosen a picture here.
   if (!g_liveProgramService.continues()) {
+    g_crossfade.start(g_frameBuffer, nowMs);
+  }
+}
+
+void receiveStream(unsigned long nowMs) {
+  if (!g_wifi.state().address.empty()) {
+    static uint8_t packet[lamp::live::PixelStream::kPacketBytes];
+    for (int left = lamp::config::kStreamPacketsPerLoop; left > 0; --left) {
+      const size_t size = g_streamSocket.receive(packet, sizeof(packet));
+      if (size == 0) {
+        break;
+      }
+      g_pixelStream.take(packet, size, nowMs);
+    }
+  }
+  g_pixelStream.tidy(nowMs);
+  if (g_pixelStream.isOn(nowMs) != g_wasStreaming) {
+    g_wasStreaming = !g_wasStreaming;
     g_crossfade.start(g_frameBuffer, nowMs);
   }
 }
@@ -416,6 +445,7 @@ lamp::web::StatusSnapshot buildStatusSnapshot() {
     snapshot.activePresetName = g_presetRepository.nameOf(snapshot.activePresetId);
   }
   snapshot.autoplayEnabled = liveState.autoplayActive;
+  snapshot.streaming = g_pixelStream.isOn(millis());
   snapshot.activePlaylistId = g_playlistScheduler.state().activePlaylistId;
   snapshot.liveErrorSummary = g_liveErrorSummary;
   snapshot.fps = g_fps;
@@ -740,6 +770,7 @@ void loop() {
                                 g_liveProgramService, playlistDiagnostics);
   }
   noticeNewPicture(now);
+  receiveStream(now);
   if (now - g_lastSensorRefreshMs >= lamp::config::kSensorRefreshIntervalMs) {
     g_lastSensorRefreshMs = now;
     refreshSensorState();

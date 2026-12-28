@@ -62,6 +62,7 @@ std::string buildStatusJson(const StatusSnapshot& snapshot) {
   appendText(fields, "activePresetName", snapshot.activePresetName);
   appendBool(fields, "autoplayEnabled", snapshot.autoplayEnabled);
   appendText(fields, "activePlaylistId", snapshot.activePlaylistId);
+  appendBool(fields, "streaming", snapshot.streaming);
   appendText(fields, "liveErrorSummary", snapshot.liveErrorSummary);
   appendCount(fields, "fps", snapshot.fps);
   appendCount(fields, "loopUs", snapshot.loopUs);

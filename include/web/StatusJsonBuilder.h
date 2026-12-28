@@ -31,6 +31,7 @@ struct StatusSnapshot {
   std::string activePresetName;
   bool autoplayEnabled = false;
   std::string activePlaylistId;
+  bool streaming = false;  // somebody sends frames, see live/PixelStream.h
   std::string liveErrorSummary;
   uint32_t fps = 0;
   uint32_t loopUs = 0;
