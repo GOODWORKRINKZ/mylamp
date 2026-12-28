@@ -1,0 +1,6 @@
+# Файлы для печати хранятся байт в байт, без замены переводов строк
+*.stl   binary
+*.3mf   binary
+*.FCStd binary
+*.step  -text linguist-generated
+*.gcode -text -diff linguist-generated
