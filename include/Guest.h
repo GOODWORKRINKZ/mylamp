@@ -23,6 +23,8 @@ class Guest {
 
   // The guest is shown instead of the picture chosen on the page.
   virtual bool isOnScreen() const = 0;
+  // True once after an explicit request for the screen, even if the guest was already selected.
+  virtual bool takeScreenRequested() { return false; }
   virtual void draw(uint32_t nowMs, FrameBuffer& frame) = 0;
   // Somebody has chosen another picture.
   virtual void stepAside(uint32_t nowMs) = 0;

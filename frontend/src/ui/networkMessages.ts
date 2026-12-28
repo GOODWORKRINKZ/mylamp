@@ -3,6 +3,7 @@
 // file in Node and compare it with the words in the firmware sources.
 
 import { explainError } from "./commonMessages.js";
+import { productHost } from "./product.js";
 
 export type NetworkFacts = {
   networkLink: string;
@@ -18,7 +19,7 @@ export type NetworkChoice = {
   clientSsid: string;
 };
 
-const lampByName = "http://mylamp.local";
+const lampByName = `http://${productHost}.local`;
 const lampInOwnNetwork = "http://192.168.4.1";
 const ownNetworkPassword = "12345678";
 

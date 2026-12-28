@@ -19,6 +19,7 @@ static constexpr PanelLayout kPanels[] = {
     {kPanelHeight, true, false, false},
 };
 static constexpr bool kCanvasIsRound = true;
+static constexpr bool kHasAmbientSensor = true;
 
 static constexpr uint8_t kLedDataPin = 2;
 static constexpr uint8_t kI2cSdaPin = 8;

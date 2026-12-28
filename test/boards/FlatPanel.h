@@ -11,6 +11,7 @@ static constexpr uint8_t kPanelWidth = 64;
 static constexpr uint8_t kPanelHeight = 64;
 static constexpr PanelLayout kPanels[] = {{0, false, false, false}};
 static constexpr bool kCanvasIsRound = false;
+static constexpr bool kHasAmbientSensor = false;
 
 static constexpr uint32_t kImageChipId = 0;  // ESP32
 

@@ -247,17 +247,22 @@ void restInTheDark(unsigned long nowMs) {
 
 // The guest comes and goes by requests of its own.
 void noticeGuest(unsigned long nowMs) {
-  if (isGuestOnScreen() == g_wasGuestOnScreen) {
+  const bool selected = isGuestOnScreen();
+  const bool requested = selected && lamp::guest()->takeScreenRequested();
+  if (selected == g_wasGuestOnScreen && !requested) {
     return;
   }
-  g_wasGuestOnScreen = !g_wasGuestOnScreen;
+  const bool wasVisible = selected && g_wasGuestOnScreen && !g_pixelStream.isOn(nowMs) && g_power.isOn();
+  g_wasGuestOnScreen = selected;
   if (g_wasGuestOnScreen) {
     g_pixelStream.refuse(nowMs);
     if (!g_power.isOn()) {
       g_power.turnOn(nowMs);
     }
   }
-  g_crossfade.start(g_frameBuffer, nowMs);
+  if (!wasVisible) {
+    g_crossfade.start(g_frameBuffer, nowMs);
+  }
 }
 
 // Somebody has chosen another picture, or the playlist has moved on.
@@ -375,7 +380,11 @@ void seedFactoryPresets() {
 }
 
 void refreshSensorState() {
-  g_sensorState = g_sensorRuntimeService.refresh(g_sensorState, g_sensorSource);
+  if (lamp::config::kHasAmbientSensor) {
+    g_sensorState = g_sensorRuntimeService.refresh(g_sensorState, g_sensorSource);
+  } else {
+    g_sensorState.statusLine = "Sensor: not fitted";
+  }
 }
 
 void printClockState() {
@@ -794,7 +803,7 @@ void loop() {
   const unsigned long playlistDeltaMs = g_lastPlaylistTickMs == 0 ? 0 : now - g_lastPlaylistTickMs;
   g_lastPlaylistTickMs = now;
   g_playlistScheduler.syncWithRuntime(g_liveProgramService);
-  if (g_power.isOn()) {
+  if (g_power.isOn() && !isGuestOnScreen()) {
     std::vector<lamp::live::Diagnostic> playlistDiagnostics;
     g_playlistScheduler.advance(static_cast<uint32_t>(playlistDeltaMs), g_presetRepository,
                                 g_liveProgramService, playlistDiagnostics);
@@ -805,7 +814,7 @@ void loop() {
   }
   noticeGuest(now);
   receiveStream(now);
-  if (now - g_lastSensorRefreshMs >= lamp::config::kSensorRefreshIntervalMs) {
+  if (lamp::config::kHasAmbientSensor && now - g_lastSensorRefreshMs >= lamp::config::kSensorRefreshIntervalMs) {
     g_lastSensorRefreshMs = now;
     refreshSensorState();
   }
