@@ -13,6 +13,7 @@ namespace testheap {
 size_t limit = static_cast<size_t>(-1);
 size_t largest = 0;
 size_t refused = 0;
+size_t granted = 0;
 
 class Limit {
  public:
@@ -20,6 +21,7 @@ class Limit {
     limit = bytes;
     largest = 0;
     refused = 0;
+    granted = 0;
   }
   ~Limit() { limit = static_cast<size_t>(-1); }
   Limit(const Limit&) = delete;
@@ -34,7 +36,9 @@ void* operator new[](size_t size, const std::nothrow_t&) noexcept {
     ++testheap::refused;
     return nullptr;
   }
-  return malloc(size == 0 ? 1 : size);
+  void* p = malloc(size == 0 ? 1 : size);
+  if (p) ++testheap::granted;
+  return p;
 }
 
 void* operator new[](size_t size) {

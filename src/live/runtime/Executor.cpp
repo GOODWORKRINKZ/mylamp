@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <utility>
 
 #include "AppConfig.h"
 #include "effects/ClockOverlay.h"
@@ -246,8 +247,35 @@ class LayerShader {
 
 }  // namespace
 
+bool Executor::prepareSmoothCells(size_t count) const {
+  if (count == 0) return true;
+  if (count > smoothCells_.capacity()) {
+    // A failed large window must not block a smaller window which could still fit this frame.
+    if (retryInFrames_ != 0 && count >= smallestRefusal_) return false;
+    lamp::ScratchBuffer<SmoothCell> replacement;
+    if (!replacement.reserve(count)) {
+      if (retryInFrames_ == 0) {
+        retryInFrames_ = kRetryFrames;
+        usedDuringWait_ = false;
+      }
+      smallestRefusal_ = count;
+      return false;
+    }
+    // Cells are scratch, not an image to copy. Replace the working block only after success.
+    smoothCells_ = std::move(replacement);
+  }
+  usedDuringWait_ = true;
+  return true;
+}
+
 void Executor::render(const CompiledProgram& program, const ExecutionContext& context,
                       lamp::FrameBuffer& frameBuffer) const {
+  if (retryInFrames_ != 0) {
+    --retryInFrames_;
+    // A useful small block survives every refusal. An unused one need not coexist with its
+    // replacement: after a whole retry window it gives its memory back before the next attempt.
+    if (retryInFrames_ == 0 && !usedDuringWait_) smoothCells_.release();
+  }
   const std::vector<ExpressionNode>& nodes = program.expressions;
   values_.resize(nodes.size());
   fixedValues_.resize(nodes.size());
@@ -397,7 +425,7 @@ void Executor::render(const CompiledProgram& program, const ExecutionContext& co
     const bool wantsSmooth = valueAt(values_, layer.smoothExpression, 0.0f) != 0.0f;
     const SmoothWindow window =
         wantsSmooth ? windowAround(layerX, layerY, sprite, scale, rotated) : SmoothWindow{};
-    const bool smooth = wantsSmooth && smoothCells_.reserve(window.cells());
+    const bool smooth = wantsSmooth && prepareSmoothCells(window.cells());
     const float originX = smooth ? layerX : static_cast<float>(std::lround(layerX));
     const float originY = smooth ? layerY : static_cast<float>(std::lround(layerY));
     const float centerX = originX + static_cast<float>(sprite.width * scale) * 0.5f;
