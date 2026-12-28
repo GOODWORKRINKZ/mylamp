@@ -248,34 +248,42 @@ class LayerShader {
 }  // namespace
 
 bool Executor::prepareSmoothCells(size_t count) const {
-  if (count == 0) return true;
-  if (count > smoothCells_.capacity()) {
-    // A failed large window must not block a smaller window which could still fit this frame.
-    if (retryInFrames_ != 0 && count >= smallestRefusal_) return false;
-    lamp::ScratchBuffer<SmoothCell> replacement;
-    if (!replacement.reserve(count)) {
-      if (retryInFrames_ == 0) {
-        retryInFrames_ = kRetryFrames;
-        usedDuringWait_ = false;
-      }
-      smallestRefusal_ = count;
+  if (count <= smoothCells_.capacity()) return true;
+
+  if (smallestRefusal_ != 0 && count >= smallestRefusal_) {
+    if (retryInFrames_ != 0) return false;
+    // This layer actually needs a larger window. At the retry, give back the old block first:
+    // the heap may fit the new block alone but not alongside the old one. Try the smallest
+    // refused size so a huge first layer cannot starve a smaller one later in the same frame.
+    const size_t workingCount = smoothCells_.capacity();
+    if (!smoothCells_.reserve(smallestRefusal_)) {
+      // The larger window does not fit even on its own. Reclaim the *previous size*, not
+      // just the first small layer's size: a later medium layer must keep its soft edge.
+      // Scratch has no live pixels between layers. If even the old size no longer fits,
+      // reserve leaves the buffer empty and smaller layers can still try their own sizes.
+      smoothCells_.reserve(workingCount);
+      retryInFrames_ = kRetryFrames;
       return false;
     }
-    // Cells are scratch, not an image to copy. Replace the working block only after success.
-    smoothCells_ = std::move(replacement);
+    smallestRefusal_ = 0;
+    if (count <= smoothCells_.capacity()) return true;
   }
-  usedDuringWait_ = true;
+
+  // On ordinary growth keep the working window unless its replacement fits. During a wait,
+  // requests smaller than the last refusal may still succeed.
+  lamp::ScratchBuffer<SmoothCell> replacement;
+  if (!replacement.reserve(count)) {
+    smallestRefusal_ = count;
+    if (retryInFrames_ == 0) retryInFrames_ = kRetryFrames;
+    return false;
+  }
+  smoothCells_ = std::move(replacement);
   return true;
 }
 
 void Executor::render(const CompiledProgram& program, const ExecutionContext& context,
                       lamp::FrameBuffer& frameBuffer) const {
-  if (retryInFrames_ != 0) {
-    --retryInFrames_;
-    // A useful small block survives every refusal. An unused one need not coexist with its
-    // replacement: after a whole retry window it gives its memory back before the next attempt.
-    if (retryInFrames_ == 0 && !usedDuringWait_) smoothCells_.release();
-  }
+  if (retryInFrames_ != 0) --retryInFrames_;
   const std::vector<ExpressionNode>& nodes = program.expressions;
   values_.resize(nodes.size());
   fixedValues_.resize(nodes.size());
