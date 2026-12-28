@@ -5,6 +5,7 @@
 #include "FrameBuffer.h"
 #include "MatrixLayout.h"
 #include "live/PixelStream.h"
+#include "../support/AllocationLimit.h"
 
 namespace {
 
@@ -157,6 +158,19 @@ void test_time_goes_round() {
   TEST_ASSERT_EQUAL_UINT8(100, shown(stream, 0x0000002CU));
 }
 
+void test_without_room_for_frames_the_lamp_keeps_its_picture() {
+  PixelStream stream;
+  {
+    const testheap::Limit noRoom(PixelStream::kFrameBytes - 1);
+    sendFrame(stream, 50, 1000);
+    TEST_ASSERT_TRUE(testheap::refused > 0);
+  }
+  TEST_ASSERT_FALSE(stream.isOn(1000));
+  sendFrame(stream, 70, 1100);  // There is room again: the stream starts as usual.
+  TEST_ASSERT_TRUE(stream.isOn(1100));
+  TEST_ASSERT_EQUAL_UINT8(70, shown(stream, 1100));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -172,5 +186,6 @@ int main(int argc, char** argv) {
   RUN_TEST(test_farewell_ends_it_at_once);
   RUN_TEST(test_chosen_picture_is_not_painted_over);
   RUN_TEST(test_time_goes_round);
+  RUN_TEST(test_without_room_for_frames_the_lamp_keeps_its_picture);
   return UNITY_END();
 }

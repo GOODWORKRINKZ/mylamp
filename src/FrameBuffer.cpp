@@ -71,8 +71,12 @@ const std::vector<Rgb>& FrameBuffer::pixels() const {
 }
 
 void FrameBuffer::mix(const std::vector<Rgb>& other, uint8_t share) {
+  mix(other.data(), other.size(), share);
+}
+
+void FrameBuffer::mix(const Rgb* other, size_t otherCount, uint8_t share) {
   const uint16_t own = 255U - share;
-  const size_t count = other.size() < pixels_.size() ? other.size() : pixels_.size();
+  const size_t count = otherCount < pixels_.size() ? otherCount : pixels_.size();
   for (size_t index = 0; index < count; ++index) {
     Rgb& pixel = pixels_[index];
     const Rgb& top = other[index];

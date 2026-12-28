@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include <vector>
@@ -32,6 +33,7 @@ class FrameBuffer {
   const std::vector<Rgb>& pixels() const;
   /// Puts share/255 of `other` over what is left of this frame.
   void mix(const std::vector<Rgb>& other, uint8_t share);
+  void mix(const Rgb* other, size_t count, uint8_t share);
 
   // Shape primitives with horizontal wraparound.
   void fillRect(int16_t x, int16_t y, uint8_t w, uint8_t h, Rgb color);

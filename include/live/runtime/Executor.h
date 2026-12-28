@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "FrameBuffer.h"
+#include "ScratchBuffer.h"
 #include "live/runtime/CompiledProgram.h"
 
 namespace lamp {
@@ -46,10 +47,10 @@ class Executor {
   // Scratch buffers reused between frames to avoid per-frame heap churn.
   mutable std::vector<float> values_;         // frame pass: every node, evaluated in float
   mutable std::vector<int32_t> fixedValues_;  // Q20.12 values used by per-pixel shading
-  mutable std::vector<int32_t> xCache_;       // per-column values of x-only shading nodes
-  mutable std::vector<int32_t> yCache_;       // per-row values of y-only shading nodes
-  mutable std::vector<SmoothCell> smoothCells_;
-  mutable std::vector<uint16_t> smoothDirty_;
+  mutable lamp::ScratchBuffer<int32_t> xCache_;  // per-column values of x-only shading nodes
+  mutable lamp::ScratchBuffer<int32_t> yCache_;  // per-row values of y-only shading nodes
+  // The cells around one smooth layer, not the whole canvas: 64 × 64 of them would be 80 KB.
+  mutable lamp::ScratchBuffer<SmoothCell> smoothCells_;
 };
 
 }  // namespace live::runtime

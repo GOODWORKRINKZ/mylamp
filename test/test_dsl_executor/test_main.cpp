@@ -11,6 +11,7 @@
 #include "live/runtime/Executor.h"
 #include "live/runtime/ExpressionEval.h"
 #include "live/runtime/LiveProgramService.h"
+#include "../support/AllocationLimit.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1781,6 +1782,80 @@ void test_long_running_time_keeps_per_pixel_hue_exact() {
   }
 }
 
+void test_smooth_layer_takes_memory_only_around_its_sprite() {
+  const std::string source = wrapDotLayer(
+      "  color rgb(200, 0, 0)\n"
+      "  x = 5.5\n"
+      "  y = 3.25\n"
+      "  scale = 3\n"
+      "  smooth = 1\n");
+  lamp::MatrixLayout layout;
+  lamp::FrameBuffer frameBuffer(layout);
+  const testheap::Limit unlimited(static_cast<size_t>(-2));
+  renderOnce(source, frameBuffer);
+  // A dot three pixels wide touches at most five columns and five rows.
+  TEST_ASSERT_TRUE(testheap::largest > 0);
+  TEST_ASSERT_TRUE(testheap::largest <= 25U * 5U * sizeof(float));
+  // The upper-left corner covers half the column and three quarters of the row.
+  TEST_ASSERT_UINT8_WITHIN(2, 75, frameBuffer.getPixel(3, 5).r);
+  TEST_ASSERT_EQUAL_UINT8(200U, frameBuffer.getPixel(4, 6).r);
+}
+
+void test_smooth_layer_without_memory_lies_on_whole_pixels() {
+  const std::string source = wrapDotLayer(
+      "  color rgb(200, 0, 0)\n"
+      "  x = 5.4\n"
+      "  y = 3\n"
+      "  smooth = 1\n");
+  lamp::MatrixLayout layout;
+  lamp::FrameBuffer frameBuffer(layout);
+  {
+    const testheap::Limit noRoom(0);
+    renderOnce(source, frameBuffer);
+    TEST_ASSERT_TRUE(testheap::refused > 0);
+  }
+  TEST_ASSERT_EQUAL_UINT8(200U, frameBuffer.getPixel(3, 5).r);
+  TEST_ASSERT_EQUAL_UINT8(0U, frameBuffer.getPixel(3, 6).r);
+}
+
+void test_smooth_layer_crosses_the_seam_of_a_round_canvas() {
+  const std::string source = wrapDotLayer(
+      "  color rgb(200, 0, 0)\n"
+      "  x = -0.5\n"
+      "  y = 3\n"
+      "  smooth = 1\n"
+      "  blend = add\n");
+  lamp::MatrixLayout layout;
+  lamp::FrameBuffer frameBuffer(layout);
+  renderOnce(source, frameBuffer);
+  TEST_ASSERT_UINT8_WITHIN(2, 100, frameBuffer.getPixel(3, 31).r);
+  TEST_ASSERT_UINT8_WITHIN(2, 100, frameBuffer.getPixel(3, 0).r);
+  TEST_ASSERT_EQUAL_UINT8(0U, frameBuffer.getPixel(3, 1).r);
+  TEST_ASSERT_EQUAL_UINT8(0U, frameBuffer.getPixel(3, 30).r);
+}
+
+void test_per_pixel_colour_without_room_for_tables_is_the_same_picture() {
+  const std::string source = wrapDotLayer(
+      "  color rgb(x * 7, y * 13, (x + y) * 3)\n"
+      "  scale = 32\n");
+  lamp::MatrixLayout layout;
+  lamp::FrameBuffer cached(layout);
+  renderOnce(source, cached);
+  lamp::FrameBuffer direct(layout);
+  {
+    const testheap::Limit noRoom(0);
+    renderOnce(source, direct);
+    TEST_ASSERT_TRUE(testheap::refused > 0);
+  }
+  for (int16_t row = 0; row < 16; ++row) {
+    for (int16_t column = 0; column < 32; ++column) {
+      TEST_ASSERT_EQUAL_UINT8(cached.getPixel(row, column).r, direct.getPixel(row, column).r);
+      TEST_ASSERT_EQUAL_UINT8(cached.getPixel(row, column).g, direct.getPixel(row, column).g);
+      TEST_ASSERT_EQUAL_UINT8(cached.getPixel(row, column).b, direct.getPixel(row, column).b);
+    }
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1843,5 +1918,9 @@ int main(int argc, char** argv) {
   RUN_TEST(test_fixed_evaluator_matches_float_evaluator);
   RUN_TEST(test_boundary_nodes_carry_consumer_period);
   RUN_TEST(test_long_running_time_keeps_per_pixel_hue_exact);
+  RUN_TEST(test_smooth_layer_takes_memory_only_around_its_sprite);
+  RUN_TEST(test_smooth_layer_without_memory_lies_on_whole_pixels);
+  RUN_TEST(test_smooth_layer_crosses_the_seam_of_a_round_canvas);
+  RUN_TEST(test_per_pixel_colour_without_room_for_tables_is_the_same_picture);
   return UNITY_END();
 }

@@ -123,18 +123,74 @@ inline float valueAt(const std::vector<float>& values, int16_t index, float fall
   return index < 0 ? fallback : values[static_cast<size_t>(index)];
 }
 
+// The part of the canvas a smooth layer can touch: its sprite and one cell of soft edge around
+// it, a turned sprite within its diagonal. Columns are canvas columns; on a round canvas the
+// window may cross the seam.
+struct SmoothWindow {
+  int32_t left = 0;
+  int32_t top = 0;
+  int32_t width = 0;
+  int32_t height = 0;
+
+  size_t cells() const { return static_cast<size_t>(width) * static_cast<size_t>(height); }
+
+  // The number of a cell in the window, -1 outside of it. `column` is one that exists.
+  int32_t indexOf(int32_t column, int32_t row) const {
+    if (row < top || row >= top + height) return -1;
+    int32_t across = column - left;
+    if (lamp::config::kCanvasIsRound && across < 0) across += kCanvasWidthInt;
+    return across >= 0 && across < width ? (row - top) * width + across : -1;
+  }
+};
+
+SmoothWindow windowAround(float originX, float originY, const CompiledSprite& sprite, int32_t scale, bool rotated) {
+  const float spanX = static_cast<float>(sprite.width * scale);
+  const float spanY = static_cast<float>(sprite.height * scale);
+  float fromX = originX;
+  float fromY = clampFloat(originY, -kFarAway, kFarAway);
+  float toX = fromX + spanX;
+  float toY = fromY + spanY;
+  if (rotated) {
+    const float reach = 0.5f * std::sqrt(spanX * spanX + spanY * spanY) + 1.0f;
+    fromX += spanX * 0.5f - reach;
+    toX = fromX + 2.0f * reach;
+    fromY += spanY * 0.5f - reach;
+    toY = fromY + 2.0f * reach;
+  }
+  SmoothWindow window;
+  const int32_t top = std::max<int32_t>(0, static_cast<int32_t>(std::floor(fromY)));
+  const int32_t bottom = std::min<int32_t>(kCanvasHeightInt - 1, static_cast<int32_t>(std::floor(toY)) + 1);
+  const int32_t first = static_cast<int32_t>(std::floor(fromX));
+  const int32_t last = static_cast<int32_t>(std::floor(toX)) + 1;
+  if (bottom < top) return window;
+  if (lamp::config::kCanvasIsRound) {
+    window.width = std::min<int32_t>(kCanvasWidthInt, last - first + 1);
+    window.left = window.width == kCanvasWidthInt ? 0 : columnOf(first);
+  } else {
+    const int32_t left = std::max<int32_t>(0, first);
+    const int32_t right = std::min<int32_t>(kCanvasWidthInt - 1, last);
+    if (right < left) return window;
+    window.left = left;
+    window.width = right - left + 1;
+  }
+  window.top = top;
+  window.height = bottom - top + 1;
+  return window;
+}
+
 // Per-layer shading state: evaluates, in fixed point, the nodes that depend on the shaded pixel.
 class LayerShader {
  public:
   LayerShader(const CompiledProgram& program, const CompiledLayer& layer, Fixed* values,
-              FixedPixelContext& context, std::vector<Fixed>& xCache, std::vector<Fixed>& yCache,
+              FixedPixelContext& context, lamp::ScratchBuffer<Fixed>& xCache, lamp::ScratchBuffer<Fixed>& yCache,
               size_t shadedPixels)
       : program_(program), layer_(layer), values_(values), context_(context), xCache_(xCache), yCache_(yCache) {
     useCache_ = shadedPixels >= kAxisCacheThreshold && (!layer.xNodes.empty() || !layer.yNodes.empty());
+    // Without room for the tables every pixel is worked out by itself: slower, but the same picture.
+    useCache_ = useCache_ && xCache_.reserve(layer.xNodes.size() * static_cast<size_t>(kCanvasWidthInt)) &&
+                yCache_.reserve(layer.yNodes.size() * static_cast<size_t>(kCanvasHeightInt));
     if (!useCache_) return;
 
-    xCache_.resize(layer.xNodes.size() * static_cast<size_t>(kCanvasWidthInt));
-    yCache_.resize(layer.yNodes.size() * static_cast<size_t>(kCanvasHeightInt));
     for (int32_t x = 0; x < kCanvasWidthInt; ++x) {
       setPixelContext(context_, x, 0);
       for (size_t i = 0; i < layer.xNodes.size(); ++i) {
@@ -183,8 +239,8 @@ class LayerShader {
   const CompiledLayer& layer_;
   Fixed* values_;
   FixedPixelContext& context_;
-  std::vector<Fixed>& xCache_;
-  std::vector<Fixed>& yCache_;
+  lamp::ScratchBuffer<Fixed>& xCache_;
+  lamp::ScratchBuffer<Fixed>& yCache_;
   bool useCache_ = false;
 };
 
@@ -337,18 +393,15 @@ void Executor::render(const CompiledProgram& program, const ExecutionContext& co
       return fixedToAlpha256(fixed[static_cast<size_t>(layer.alphaExpression)]);
     };
 
-    const bool smooth = valueAt(values_, layer.smoothExpression, 0.0f) != 0.0f;
+    // Without room to gather soft edges the sprite lies on whole pixels, and the picture goes on.
+    const bool wantsSmooth = valueAt(values_, layer.smoothExpression, 0.0f) != 0.0f;
+    const SmoothWindow window =
+        wantsSmooth ? windowAround(layerX, layerY, sprite, scale, rotated) : SmoothWindow{};
+    const bool smooth = wantsSmooth && smoothCells_.reserve(window.cells());
     const float originX = smooth ? layerX : static_cast<float>(std::lround(layerX));
     const float originY = smooth ? layerY : static_cast<float>(std::lround(layerY));
     const float centerX = originX + static_cast<float>(sprite.width * scale) * 0.5f;
     const float centerY = originY + static_cast<float>(sprite.height * scale) * 0.5f;
-
-    if (smooth) {
-      if (smoothCells_.size() != static_cast<size_t>(kCanvasWidthInt * kCanvasHeightInt)) {
-        smoothCells_.assign(static_cast<size_t>(kCanvasWidthInt * kCanvasHeightInt), SmoothCell{});
-      }
-      smoothDirty_.clear();
-    }
 
     // How a sprite pixel spreads over the four cells it lies on.
     int32_t gridX = 0;
@@ -371,13 +424,10 @@ void Executor::render(const CompiledProgram& program, const ExecutionContext& co
       for (int corner = 0; corner < 4; ++corner) {
         const float weight = weights[corner];
         if (weight < 0.002f) continue;
-        const int32_t cellY = baseY + (corner >> 1);
-        if (cellY < 0 || cellY >= kCanvasHeightInt) continue;
         const int32_t cellX = columnOf(baseX + (corner & 1));
-        if (cellX < 0) continue;
-        const size_t cellIndex = static_cast<size_t>(cellY * kCanvasWidthInt + cellX);
-        SmoothCell& cell = smoothCells_[cellIndex];
-        if (cell.weight == 0.0f) smoothDirty_.push_back(static_cast<uint16_t>(cellIndex));
+        const int32_t cellIndex = cellX < 0 ? -1 : window.indexOf(cellX, baseY + (corner >> 1));
+        if (cellIndex < 0) continue;
+        SmoothCell& cell = smoothCells_[static_cast<size_t>(cellIndex)];
         cell.weight += weight;
         if (cellCode >= kFirstPaletteCell) {
           const lamp::Rgb& own = sprite.palette[static_cast<size_t>(cellCode - kFirstPaletteCell)];
@@ -442,11 +492,12 @@ void Executor::render(const CompiledProgram& program, const ExecutionContext& co
 
     if (!smooth) continue;
 
-    // Composite the accumulated coverage once per touched cell.
-    for (const uint16_t cellIndex : smoothDirty_) {
+    // Composite the accumulated coverage once per touched cell, and leave the cells empty.
+    for (size_t cellIndex = 0; cellIndex < window.cells(); ++cellIndex) {
       SmoothCell& cell = smoothCells_[cellIndex];
-      const int32_t cellX = cellIndex % kCanvasWidthInt;
-      const int32_t cellY = cellIndex / kCanvasWidthInt;
+      if (cell.weight == 0.0f) continue;
+      const int32_t cellX = columnOf(window.left + static_cast<int32_t>(cellIndex) % window.width);
+      const int32_t cellY = window.top + static_cast<int32_t>(cellIndex) / window.width;
       const float totalWeight = cell.weight;
       const float layerWeight = totalWeight - cell.paletteWeight;
 
