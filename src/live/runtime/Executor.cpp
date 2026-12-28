@@ -29,8 +29,11 @@ inline uint32_t hwRandom() {
 #endif
 
 // Layers with at least this many shaded pixels precompute their x-only / y-only nodes
-// per column / row (32 + 16 evaluations) instead of per pixel.
+// once per column and once per row instead of per pixel.
 constexpr size_t kAxisCacheThreshold = 24;
+
+// Further than any sprite reaches, and still an exact whole number for a float.
+constexpr float kFarAway = 1048576.0f;
 
 // One drawing of a layer: `pass` tells the passes of a `for` apart.
 struct RenderItem {
@@ -76,20 +79,23 @@ inline int floatToAlpha256(float alpha) {
   return static_cast<int>(clampFloat(alpha, 0.0f, 1.0f) * 256.0f + 0.5f);
 }
 
-inline int32_t wrapX(int32_t x) {
+// The column of the canvas a position belongs to; -1 is off a flat canvas. A round one has a
+// column for any position.
+inline int32_t columnOf(int32_t x) {
+  if (!lamp::config::kCanvasIsRound) return x >= 0 && x < kCanvasWidthInt ? x : -1;
   x %= kCanvasWidthInt;
   return x < 0 ? x + kCanvasWidthInt : x;
 }
 
-// Paints one canvas cell given DSL coordinates (x around the cylinder, y along its height).
+// Paints one canvas cell given DSL coordinates: x is a column that exists, y may be outside.
 // `alpha256` is the layer opacity in 0..256.
-inline void paintCell(lamp::FrameBuffer& frameBuffer, int32_t dslX, int32_t dslY, lamp::Rgb source,
+inline void paintCell(lamp::FrameBuffer& frameBuffer, int32_t column, int32_t dslY, lamp::Rgb source,
                       int alpha256, BlendMode blendMode) {
   if (dslY < 0 || dslY >= kCanvasHeightInt || alpha256 <= 0) {
     return;
   }
   const int16_t physX = static_cast<int16_t>(dslY);
-  const int16_t physY = static_cast<int16_t>(wrapX(dslX));
+  const int16_t physY = static_cast<int16_t>(column);
   const lamp::Rgb destination = frameBuffer.getPixel(physX, physY);
   lamp::Rgb result = blendColors(blendMode, destination, source);
   if (alpha256 < 256) {
@@ -99,16 +105,17 @@ inline void paintCell(lamp::FrameBuffer& frameBuffer, int32_t dslX, int32_t dslY
   frameBuffer.setPixel(physX, physY, result);
 }
 
-inline void setPixelContext(FixedPixelContext& context, int32_t wrappedX, int32_t dslY) {
-  context.x = fixedFromInt(wrappedX);
+inline void setPixelContext(FixedPixelContext& context, int32_t column, int32_t dslY) {
+  context.x = fixedFromInt(column);
   context.y = fixedFromInt(dslY);
-  context.nx = context.x / kCanvasWidthInt;  // exact: 32 is a power of two
+  context.nx = context.x / kCanvasWidthInt;  // exact: the width is a power of two
   context.ny = (context.y + (kCanvasHeightInt - 1) / 2) / (kCanvasHeightInt - 1);
 }
 
-// x goes round the lamp: any position is the same as one within the canvas, and there floats
-// are precise and always fit an integer.
-inline float wrapAround(float x) {
+// Where a sprite begins, as a number that is precise and always fits an integer. On a round
+// canvas any position is the same as one within it, on a flat one far away is out of sight.
+inline float originOf(float x) {
+  if (!lamp::config::kCanvasIsRound) return clampFloat(x, -kFarAway, kFarAway);
   return x - kCanvasWidth * std::floor(x / kCanvasWidth);
 }
 
@@ -148,13 +155,12 @@ class LayerShader {
     }
   }
 
-  // Evaluates the layer's per-pixel nodes for canvas cell (x, y); y must be inside the canvas.
-  void shade(int32_t dslX, int32_t dslY) {
-    const int32_t wrapped = wrapX(dslX);
-    setPixelContext(context_, wrapped, dslY);
+  // Evaluates the layer's per-pixel nodes for a cell that is inside the canvas.
+  void shade(int32_t column, int32_t dslY) {
+    setPixelContext(context_, column, dslY);
     if (useCache_) {
       for (size_t i = 0; i < layer_.xNodes.size(); ++i) {
-        values_[layer_.xNodes[i]] = xCache_[i * static_cast<size_t>(kCanvasWidthInt) + static_cast<size_t>(wrapped)];
+        values_[layer_.xNodes[i]] = xCache_[i * static_cast<size_t>(kCanvasWidthInt) + static_cast<size_t>(column)];
       }
       for (size_t i = 0; i < layer_.yNodes.size(); ++i) {
         values_[layer_.yNodes[i]] = yCache_[i * static_cast<size_t>(kCanvasHeightInt) + static_cast<size_t>(dslY)];
@@ -303,7 +309,7 @@ void Executor::render(const CompiledProgram& program, const ExecutionContext& co
     const bool colorPerPixel = layer.hasPerPixelShading();
     const lamp::Rgb flatColor = colorPerPixel ? lamp::Rgb{0, 0, 0} : resolveColor(layer.color, values);
 
-    const float layerX = wrapAround(valueAt(values_, layer.xExpression, 0.0f));
+    const float layerX = originOf(valueAt(values_, layer.xExpression, 0.0f));
     const float layerY = valueAt(values_, layer.yExpression, 0.0f);
     const int32_t scale = std::max<int32_t>(1, static_cast<int32_t>(std::lround(valueAt(values_, layer.scaleExpression, 1.0f))));
     float rotation = valueAt(values_, layer.rotationExpression, 0.0f);
@@ -367,7 +373,8 @@ void Executor::render(const CompiledProgram& program, const ExecutionContext& co
         if (weight < 0.002f) continue;
         const int32_t cellY = baseY + (corner >> 1);
         if (cellY < 0 || cellY >= kCanvasHeightInt) continue;
-        const int32_t cellX = wrapX(baseX + (corner & 1));
+        const int32_t cellX = columnOf(baseX + (corner & 1));
+        if (cellX < 0) continue;
         const size_t cellIndex = static_cast<size_t>(cellY * kCanvasWidthInt + cellX);
         SmoothCell& cell = smoothCells_[cellIndex];
         if (cell.weight == 0.0f) smoothDirty_.push_back(static_cast<uint16_t>(cellIndex));
@@ -383,17 +390,18 @@ void Executor::render(const CompiledProgram& program, const ExecutionContext& co
     };
 
     const auto paint = [&](int32_t x, int32_t y, uint8_t cellCode) {
-      if (y < 0 || y >= kCanvasHeightInt) return;
+      const int32_t column = columnOf(x);
+      if (column < 0 || y < 0 || y >= kCanvasHeightInt) return;
       lamp::Rgb source = flatColor;
       int alpha256 = layerAlpha256;
       const bool ownColor = cellCode >= kFirstPaletteCell;
       if (colorPerPixel && (alphaPerPixel || !ownColor)) {
-        shader.shade(x, y);
+        shader.shade(column, y);
         if (!ownColor) source = resolveColorFixed(layer.color, fixed);
         if (alphaPerPixel) alpha256 = shadedAlpha256();
       }
       if (ownColor) source = sprite.palette[static_cast<size_t>(cellCode - kFirstPaletteCell)];
-      paintCell(frameBuffer, x, y, source, alpha256, layer.blendMode);
+      paintCell(frameBuffer, column, y, source, alpha256, layer.blendMode);
     };
 
     // Not turned, a sprite lies on the grid as a whole: one position is worked out for all of

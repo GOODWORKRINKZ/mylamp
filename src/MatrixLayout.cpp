@@ -4,13 +4,6 @@
 
 namespace lamp {
 
-// Panels stacked along Y axis (cylinder circumference).
-// Panel 0: Y=0..15, Panel 1: Y=16..31.
-// Both panels share X=0..15 (cylinder height).
-MatrixLayout::MatrixLayout()
-    : panels_{{0, true, false, false},                      // Panel 0: normal
-              {config::kPanelHeight, true, false, false}} {}  // Panel 1: no reversal
-
 bool MatrixLayout::isInside(int16_t x, int16_t y) const {
   return x >= 0 && x < config::kLogicalWidth && y >= 0 && y < config::kLogicalHeight;
 }
@@ -22,6 +15,9 @@ uint16_t MatrixLayout::wrapX(int16_t x) const {
 }
 
 uint16_t MatrixLayout::wrapY(int16_t y) const {
+  if (!config::kCanvasIsRound) {
+    return y >= 0 && y < config::kLogicalHeight ? static_cast<uint16_t>(y) : kInvalidIndex;
+  }
   int16_t wrapped = y % config::kLogicalHeight;
   if (wrapped < 0) wrapped += config::kLogicalHeight;
   return static_cast<uint16_t>(wrapped);
@@ -32,15 +28,16 @@ uint16_t MatrixLayout::toLinearIndex(int16_t x, int16_t y) const {
   const uint16_t localX = static_cast<uint16_t>(x);
 
   const uint16_t wrappedY = wrapY(y);
+  if (wrappedY == kInvalidIndex) return kInvalidIndex;
   const uint8_t panelIndex = wrappedY / config::kPanelHeight;
-  const PanelLayout& panel = panels_[panelIndex];
+  const PanelLayout& panel = config::kPanels[panelIndex];
   const uint8_t localY = wrappedY - panel.logicalOffsetY;
 
   return mapPanelPixel(panelIndex, localX, localY);
 }
 
 uint16_t MatrixLayout::mapPanelPixel(uint8_t panelIndex, uint8_t localX, uint8_t localY) const {
-  const PanelLayout& panel = panels_[panelIndex];
+  const PanelLayout& panel = config::kPanels[panelIndex];
   uint8_t mappedX = panel.reverseX ? (config::kPanelWidth - 1U) - localX : localX;
   uint8_t mappedY = panel.reverseY ? (config::kPanelHeight - 1U) - localY : localY;
 

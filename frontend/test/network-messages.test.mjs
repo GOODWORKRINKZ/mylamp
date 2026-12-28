@@ -61,7 +61,7 @@ function testEveryWordOfTheReportIsKnown({ describeNetwork, describeNetworkLine 
 }
 
 function testAddressesAreThoseOfTheLamp({ describeNetwork, describeNetworkLine, describeDeparture }) {
-  const [hostName] = findAll(read("include/AppConfig.h"), /kHostName\[\] = "([a-z0-9-]+)"/g);
+  const [hostName] = findAll(read("include/boards/CylinderC3.h"), /kHostName\[\] = "([a-z0-9-]+)"/g);
   assert.ok(hostName, "the name of the lamp must be read");
   const byName = new RegExp(`http://${hostName}\\.local[ .]`);
 

@@ -1,5 +1,4 @@
 #include <Arduino.h>
-#include <FastLED.h>
 #include <LittleFS.h>
 #include <WiFi.h>
 #include <esp_system.h>
@@ -8,6 +7,7 @@
 #include "AppConfig.h"
 #include "BuildInfo.h"
 #include "FrameBuffer.h"
+#include "Guest.h"
 #include "MatrixLayout.h"
 #include "effects/AlternatingColumnsEffect.h"
 #include "effects/ClockOverlay.h"
@@ -29,6 +29,7 @@
 #include "network/NetworkReport.h"
 #include "network/StreamSocket.h"
 #include "network/WiFiSupervisor.h"
+#include "output/LightOutput.h"
 #include "live/runtime/RuntimeContext.h"
 #include "live/PresetRepository.h"
 #include "sensors/Aht30Source.h"
@@ -109,13 +110,12 @@ lamp::update::Esp32FirmwareInstaller g_firmwareInstaller(g_firmwareWriter);
 lamp::update::FirmwareUploadSession g_firmwareUpload(g_firmwareWriter);
 lamp::update::BootHealth g_bootHealth;
 lamp::update::FirmwareUpdateService g_updateService(
-  lamp::update::BuildIdentity{"mylamp", lamp::BuildInfo::version, lamp::BuildInfo::channel,
+  lamp::update::BuildIdentity{lamp::config::kProductName, lamp::BuildInfo::version, lamp::BuildInfo::channel,
                 lamp::BuildInfo::board, lamp::BuildInfo::hardwareType},
   g_releaseSource, g_firmwareInstaller);
 lamp::live::runtime::LiveProgramService g_liveProgramService;
 lamp::live::runtime::PlaylistScheduler g_playlistScheduler;
 lamp::web::LampWebServer g_webServer;
-CRGB g_leds[lamp::config::kPixelCount];
 unsigned long g_lastHeartbeatMs = 0;
 unsigned long g_lastFpsReportMs = 0;
 unsigned long g_frameCount = 0;
@@ -132,6 +132,7 @@ bool g_networkChangeRequested = false;
 bool g_restartRequested = false;
 bool g_wasLiveActive = false;
 bool g_wasStreaming = false;
+bool g_wasGuestOnScreen = false;
 uint32_t g_shownRevision = 0;
 std::string g_liveErrorSummary;
 
@@ -194,13 +195,9 @@ void captureLogicalFrame(std::vector<uint8_t>& out) {
 }
 
 void commitFrame() {
-  for (uint16_t i = 0; i < lamp::config::kPixelCount; ++i) {
-    const lamp::Rgb src = g_frameBuffer.pixelAtIndex(i);
-    g_leds[i] = CRGB(src.r, src.g, src.b);
-  }
-  FastLED.setBrightness(
+  lamp::output::show(
+      g_frameBuffer,
       g_power.dimmed(lamp::settings::normalizeBrightness(g_settings.display.brightness)));
-  FastLED.show();
 }
 
 // Writing a firmware image keeps the loop busy for up to a minute.
@@ -216,9 +213,16 @@ void showUpdateProgress(size_t written, size_t total) {
   commitFrame();
 }
 
+bool isGuestOnScreen() {
+  return lamp::guest() != nullptr && lamp::guest()->isOnScreen();
+}
+
 void renderFrame(unsigned long nowMs) {
   if (g_pixelStream.isOn(nowMs)) {
     g_pixelStream.draw(nowMs, g_frameBuffer);
+    g_lastRenderMs = nowMs;
+  } else if (isGuestOnScreen()) {
+    lamp::guest()->draw(nowMs, g_frameBuffer);
     g_lastRenderMs = nowMs;
   } else {
     renderEffectPass(nowMs);
@@ -241,6 +245,26 @@ void restInTheDark(unsigned long nowMs) {
   delay(lamp::config::kDarkPauseMs);
 }
 
+// The guest comes and goes by requests of its own.
+void noticeGuest(unsigned long nowMs) {
+  const bool selected = isGuestOnScreen();
+  const bool requested = selected && lamp::guest()->takeScreenRequested();
+  if (selected == g_wasGuestOnScreen && !requested) {
+    return;
+  }
+  const bool wasVisible = selected && g_wasGuestOnScreen && !g_pixelStream.isOn(nowMs) && g_power.isOn();
+  g_wasGuestOnScreen = selected;
+  if (g_wasGuestOnScreen) {
+    g_pixelStream.refuse(nowMs);
+    if (!g_power.isOn()) {
+      g_power.turnOn(nowMs);
+    }
+  }
+  if (!wasVisible) {
+    g_crossfade.start(g_frameBuffer, nowMs);
+  }
+}
+
 // Somebody has chosen another picture, or the playlist has moved on.
 void noticeNewPicture(unsigned long nowMs) {
   const uint32_t revision = g_liveProgramService.revision();
@@ -252,6 +276,10 @@ void noticeNewPicture(unsigned long nowMs) {
     g_power.turnOn(nowMs);  // The playlist stands still while the lamp is off: somebody asked.
   }
   g_pixelStream.refuse(nowMs);  // The last word is with whoever has chosen a picture here.
+  if (isGuestOnScreen()) {
+    lamp::guest()->stepAside(nowMs);
+    return;  // The change is noticed as the guest leaving.
+  }
   if (!g_liveProgramService.continues()) {
     g_crossfade.start(g_frameBuffer, nowMs);
   }
@@ -352,7 +380,11 @@ void seedFactoryPresets() {
 }
 
 void refreshSensorState() {
-  g_sensorState = g_sensorRuntimeService.refresh(g_sensorState, g_sensorSource);
+  if (lamp::config::kHasAmbientSensor) {
+    g_sensorState = g_sensorRuntimeService.refresh(g_sensorState, g_sensorSource);
+  } else {
+    g_sensorState.statusLine = "Sensor: not fitted";
+  }
 }
 
 void printClockState() {
@@ -423,6 +455,9 @@ lamp::web::StatusSnapshot buildStatusSnapshot() {
   snapshot.channel = lamp::BuildInfo::channel;
   snapshot.board = lamp::BuildInfo::board;
   snapshot.hardwareType = lamp::BuildInfo::hardwareType;
+  if (lamp::guest() != nullptr) {
+    snapshot.guest = lamp::guest()->statusJson();
+  }
   snapshot.updateChannel = g_settings.update.channel;
   snapshot.updateState = lamp::update::firmwareUpdateStateToString(g_updateService.status().state);
   snapshot.availableVersion = g_updateService.status().lastRelease.available
@@ -571,7 +606,8 @@ void judgeNewFirmware(unsigned long nowMs) {
 
 void printBootBanner() {
   Serial.println();
-  Serial.println("mylamp bootstrap");
+  Serial.print(lamp::config::kProductName);
+  Serial.println(" bootstrap");
   Serial.print("board: ");
   Serial.println(lamp::BuildInfo::board);
   Serial.print("version: ");
@@ -650,7 +686,7 @@ void showRememberedPicture() {
 
 // Before anything slow, so that the lamp lights up as soon as it gets power.
 void startPicture() {
-  FastLED.addLeds<WS2812B, lamp::config::kLedDataPin, GRB>(g_leds, lamp::config::kPixelCount);
+  lamp::output::begin();
   g_effectRegistry.add(g_bootEffect);
   showRememberedPicture();
   g_shownRevision = g_liveProgramService.revision();
@@ -707,6 +743,9 @@ void connectWebServer() {
   g_webServer.setPresetServices(&g_presetRepository, &g_liveProgramService, &g_pictureMemory);
   g_webServer.setPlaylistServices(&g_playlistRepository, &g_presetRepository, &g_playlistScheduler,
                                   &g_liveProgramService);
+  if (lamp::guest() != nullptr) {
+    lamp::guest()->begin(g_webServer.server());
+  }
 }
 
 // From here on a lamp that freezes restarts.
@@ -764,14 +803,18 @@ void loop() {
   const unsigned long playlistDeltaMs = g_lastPlaylistTickMs == 0 ? 0 : now - g_lastPlaylistTickMs;
   g_lastPlaylistTickMs = now;
   g_playlistScheduler.syncWithRuntime(g_liveProgramService);
-  if (g_power.isOn()) {
+  if (g_power.isOn() && !isGuestOnScreen()) {
     std::vector<lamp::live::Diagnostic> playlistDiagnostics;
     g_playlistScheduler.advance(static_cast<uint32_t>(playlistDeltaMs), g_presetRepository,
                                 g_liveProgramService, playlistDiagnostics);
   }
   noticeNewPicture(now);
+  if (lamp::guest() != nullptr) {
+    lamp::guest()->tick(now);
+  }
+  noticeGuest(now);
   receiveStream(now);
-  if (now - g_lastSensorRefreshMs >= lamp::config::kSensorRefreshIntervalMs) {
+  if (lamp::config::kHasAmbientSensor && now - g_lastSensorRefreshMs >= lamp::config::kSensorRefreshIntervalMs) {
     g_lastSensorRefreshMs = now;
     refreshSensorState();
   }
