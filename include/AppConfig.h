@@ -59,6 +59,10 @@ static constexpr uint32_t kFpsIntervalMs = 1000;
 // A typical DDP payload carries 480 RGB pixels. Drain at most four such frames per loop.
 // This is a fairness limit, not a promise that the UDP socket can buffer an entire burst.
 static constexpr int kStreamPacketsPerLoop = 4 * ((kPixelCount + 479) / 480);
+// A frame of a large canvas is more packets than the network stack keeps (six), and senders put
+// them all on the air at once. So the loop stands at the door while a stream is on, but not longer
+// than this in one go: the page and the face are served in between.
+static constexpr uint32_t kStreamPatienceMs = 30;
 
 // While the lamp is off: how often the panels are told so, and how long the loop rests.
 static constexpr uint32_t kDarkFrameIntervalMs = 1000;

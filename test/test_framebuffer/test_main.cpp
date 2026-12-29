@@ -1,5 +1,8 @@
 #include <unity.h>
 
+#include <algorithm>
+#include <vector>
+
 #include "FrameBuffer.h"
 
 namespace {
@@ -156,6 +159,44 @@ void test_row_and_col_count() {
   TEST_ASSERT_EQUAL_UINT8(32, layout.colCount());
 }
 
+// Every byte is where setPixel() would have put it, whatever the part of the frame.
+void test_pasted_bytes_are_where_the_pixels_are() {
+  const lamp::MatrixLayout layout;
+  constexpr size_t kColumns = lamp::config::kLogicalHeight;
+  constexpr size_t kBytes = static_cast<size_t>(lamp::config::kPixelCount) * 3U;
+  std::vector<uint8_t> sent(kBytes);
+  for (size_t i = 0; i < kBytes; ++i) sent[i] = static_cast<uint8_t>(1U + (i * 7U + i / 251U) % 255U);
+  for (const size_t part : {static_cast<size_t>(1), static_cast<size_t>(100), static_cast<size_t>(1440), kBytes}) {
+    lamp::FrameBuffer frame(layout);
+    for (size_t offset = 0; offset < kBytes; offset += part) {
+      frame.paste(sent.data() + offset, std::min(part, kBytes - offset), offset);
+    }
+    bool same = true;
+    for (size_t i = 0; i < lamp::config::kPixelCount; ++i) {
+      const lamp::Rgb pixel = frame.getPixel(static_cast<int16_t>(i / kColumns), static_cast<int16_t>(i % kColumns));
+      same &= pixel.r == sent[3 * i] && pixel.g == sent[3 * i + 1] && pixel.b == sent[3 * i + 2];
+    }
+    TEST_ASSERT_TRUE(same);
+  }
+}
+
+void test_what_does_not_fit_is_left_out_and_the_rest_is_not_touched() {
+  const lamp::MatrixLayout layout;
+  constexpr size_t kBytes = static_cast<size_t>(lamp::config::kPixelCount) * 3U;
+  lamp::FrameBuffer frame(layout);
+  frame.fill(lamp::Rgb{9, 9, 9});
+  const std::vector<uint8_t> sent(30, 200);
+  frame.paste(sent.data(), sent.size(), kBytes - 4);  // the last pixel and the blue of the one before it
+  frame.paste(sent.data(), sent.size(), kBytes);
+  frame.paste(sent.data(), 0, 0);
+  const int16_t row = lamp::config::kLogicalWidth - 1;
+  const int16_t column = lamp::config::kLogicalHeight - 1;
+  TEST_ASSERT_EQUAL_UINT8(200, frame.getPixel(row, column).r);
+  TEST_ASSERT_EQUAL_UINT8(200, frame.getPixel(row, column - 1).b);
+  TEST_ASSERT_EQUAL_UINT8(9, frame.getPixel(row, column - 1).g);
+  TEST_ASSERT_EQUAL_UINT8(9, frame.getPixel(0, 0).r);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -172,5 +213,7 @@ int main(int argc, char** argv) {
   RUN_TEST(test_draw_circle_wraps_at_seam);
   RUN_TEST(test_angle_to_y_and_back);
   RUN_TEST(test_row_and_col_count);
+  RUN_TEST(test_pasted_bytes_are_where_the_pixels_are);
+  RUN_TEST(test_what_does_not_fit_is_left_out_and_the_rest_is_not_touched);
   return UNITY_END();
 }

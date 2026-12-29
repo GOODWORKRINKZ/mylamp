@@ -18,11 +18,15 @@ void Crossfade::blend(FrameBuffer& frame, uint32_t nowMs) {
   }
   const uint32_t passed = nowMs - startedMs_;
   if (passed >= kDurationMs) {
-    previous_.release();  // The memory is wanted elsewhere.
-    count_ = 0;
+    stop();
     return;
   }
   frame.mix(previous_.data(), count_, static_cast<uint8_t>(255U - passed * 255U / kDurationMs));
+}
+
+void Crossfade::stop() {
+  previous_.release();
+  count_ = 0;
 }
 
 }  // namespace lamp::effects

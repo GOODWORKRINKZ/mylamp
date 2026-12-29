@@ -8,6 +8,9 @@ namespace {
 
 constexpr Rgb kBlack{0, 0, 0};
 
+// On a single panel that is not wired in zigzag the lights of a row are at equal steps.
+constexpr bool kRowsAreEven = config::kPanelCount == 1 && !config::kPanels[0].serpentine;
+
 }  // namespace
 
 FrameBuffer::FrameBuffer(const MatrixLayout& layout)
@@ -68,6 +71,33 @@ uint16_t FrameBuffer::size() const {
 
 const std::vector<Rgb>& FrameBuffer::pixels() const {
   return pixels_;
+}
+
+// A packet of a stream has to be out of the way before the next one is here, and they come five to
+// a millisecond: a row is laid down in one go where the panel lets it.
+void FrameBuffer::paste(const uint8_t* rgb, size_t length, size_t offset) {
+  static_assert(sizeof(Rgb) == 3, "a pixel is its three bytes");
+  constexpr size_t kColumns = config::kLogicalHeight;
+  uint8_t* const bytes = reinterpret_cast<uint8_t*>(pixels_.data());
+  const uint8_t* const end = rgb + length;
+  size_t channel = offset % 3U;
+  size_t number = offset / 3U;
+  while (rgb < end && number < pixels_.size()) {
+    const int16_t row = static_cast<int16_t>(number / kColumns);
+    const int16_t column = static_cast<int16_t>(number % kColumns);
+    size_t index = layout_.toLinearIndex(row, column);
+    size_t step = 0;
+    size_t inOneGo = 1;
+    if (kRowsAreEven && number % kColumns + 1U < kColumns) {
+      step = layout_.toLinearIndex(row, static_cast<int16_t>(column + 1)) - index;  // back is a turn round
+      inOneGo = kColumns - number % kColumns;
+    }
+    for (; inOneGo > 0 && rgb < end; --inOneGo, ++number, index += step) {
+      uint8_t* const pixel = bytes + index * 3U;
+      for (; channel < 3U && rgb < end; ++channel) pixel[channel] = *rgb++;
+      channel = 0;
+    }
+  }
 }
 
 void FrameBuffer::mix(const std::vector<Rgb>& other, uint8_t share) {

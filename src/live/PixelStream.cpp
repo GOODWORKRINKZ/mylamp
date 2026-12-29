@@ -38,15 +38,15 @@ uint32_t readBigEndian(const uint8_t* bytes, size_t count) {
 
 }  // namespace
 
-void PixelStream::take(const uint8_t* packet, size_t size, uint32_t nowMs) {
-  if (size < kHeaderBytes || (packet[0] & kVersionMask) != kVersion1 || (packet[0] & kNotPixels) != 0) return;
-  if (packet[2] != kUnknownType && packet[2] != kOldRgbType && packet[2] != kRgb888Type) return;
-  if (packet[3] != kLights && packet[3] != kEverybody) return;
+bool PixelStream::take(const uint8_t* packet, size_t size, uint32_t nowMs, FrameBuffer& canvas) {
+  if (size < kHeaderBytes || (packet[0] & kVersionMask) != kVersion1 || (packet[0] & kNotPixels) != 0) return false;
+  if (packet[2] != kUnknownType && packet[2] != kOldRgbType && packet[2] != kRgb888Type) return false;
+  if (packet[3] != kLights && packet[3] != kEverybody) return false;
 
   const bool wasSilent = nowMs - heardMs_ >= kSilenceMs;
   heardMs_ = nowMs;
   if (refused_) {
-    if (!wasSilent) return;
+    if (!wasSilent) return false;
     refused_ = false;
   }
 
@@ -55,15 +55,31 @@ void PixelStream::take(const uint8_t* packet, size_t size, uint32_t nowMs) {
   const size_t declared = readBigEndian(packet + 8, 2);
   const bool push = (packet[0] & kPush) != 0;
   if (declared == 0) {
-    if (push) on_ = false;
-    return;
+    if (push) on_ = beginning_ = fresh_ = false;
+    return false;
   }
-  if (size <= header || offset >= kFrameBytes) return;
-  if (!reserveFrames()) return;
-
+  if (size <= header || offset >= kFrameBytes) return false;
   const size_t length = std::min({declared, size - header, kFrameBytes - offset});
-  memcpy(incoming_.data() + offset, packet + header, length);
-  if (push) show(nowMs);
+
+  if (kMelts) {
+    if (!reserveFrames()) return false;
+    memcpy(incoming_.data() + offset, packet + header, length);
+    if (push) show(nowMs);
+    return false;
+  }
+
+  if (!holds(nowMs)) {
+    canvas.clear();  // What is not sent stays dark: the previous picture must not look through.
+    beginning_ = true;
+    beganMs_ = nowMs;
+  }
+  canvas.paste(packet + header, length, offset);
+  if (push) {
+    beginning_ = false;
+    on_ = fresh_ = true;
+    shownMs_ = nowMs;
+  }
+  return push;
 }
 
 bool PixelStream::reserveFrames() {
@@ -92,13 +108,17 @@ void PixelStream::show(uint32_t nowMs) {
 }
 
 void PixelStream::refuse(uint32_t nowMs) {
-  if (!isOn(nowMs)) return;
+  if (!holds(nowMs)) return;
   refused_ = true;
-  on_ = false;
+  on_ = beginning_ = fresh_ = false;
 }
 
 bool PixelStream::isOn(uint32_t nowMs) const {
   return on_ && nowMs - shownMs_ < kSilenceMs;
+}
+
+bool PixelStream::holds(uint32_t nowMs) const {
+  return isOn(nowMs) || beginning_;
 }
 
 // How far the last frame has replaced the one before it, 0..256.
@@ -107,7 +127,12 @@ uint32_t PixelStream::progress(uint32_t nowMs) const {
   return passed >= intervalMs_ ? 256U : passed * 256U / intervalMs_;
 }
 
-void PixelStream::draw(uint32_t nowMs, FrameBuffer& frame) const {
+bool PixelStream::draw(uint32_t nowMs, FrameBuffer& frame) {
+  if (!kMelts) {
+    const bool isNew = fresh_;
+    fresh_ = false;
+    return isNew;
+  }
   const int32_t done = static_cast<int32_t>(progress(nowMs));
   size_t at = 0;
   for (int16_t row = 0; row < lamp::config::kLogicalWidth; ++row) {
@@ -120,9 +145,11 @@ void PixelStream::draw(uint32_t nowMs, FrameBuffer& frame) const {
       frame.setPixel(row, column, lamp::Rgb{channels[0], channels[1], channels[2]});
     }
   }
+  return true;
 }
 
 void PixelStream::tidy(uint32_t nowMs) {
+  if (beginning_ && nowMs - beganMs_ >= kFirstFrameMs) refuse(nowMs);
   if (incoming_.capacity() == 0 || isOn(nowMs) || nowMs - heardMs_ < kSilenceMs) return;
   on_ = false;
   incoming_.release();

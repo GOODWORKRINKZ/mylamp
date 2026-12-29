@@ -218,11 +218,14 @@ bool isGuestOnScreen() {
   return lamp::guest() != nullptr && lamp::guest()->isOnScreen();
 }
 
-void renderFrame(unsigned long nowMs) {
-  if (g_pixelStream.isOn(nowMs)) {
+// False: there is nothing new for the lights.
+bool renderFrame(unsigned long nowMs) {
+  if (g_pixelStream.holds(nowMs)) {
     g_liveProgramService.rest();
-    g_pixelStream.draw(nowMs, g_frameBuffer);
     g_lastRenderMs = nowMs;
+    if (!g_pixelStream.draw(nowMs, g_frameBuffer)) {
+      return false;
+    }
   } else if (isGuestOnScreen()) {
     g_liveProgramService.rest();
     lamp::guest()->draw(nowMs, g_frameBuffer);
@@ -234,6 +237,7 @@ void renderFrame(unsigned long nowMs) {
   g_crossfade.blend(g_frameBuffer, nowMs);
   commitFrame();
   g_lastDarkFrameMs = nowMs - lamp::config::kDarkFrameIntervalMs;  // The first one is due at once.
+  return true;
 }
 
 // The lamp is off and the processor is left to the network. The panels are told to stay dark
@@ -289,21 +293,33 @@ void noticeNewPicture(unsigned long nowMs) {
   }
 }
 
+// The stream writes straight into the frame, and the loop has nothing to do but to wait for it.
+bool isStreamAwaited(unsigned long nowMs) {
+  return !lamp::live::PixelStream::kMelts && g_pixelStream.holds(nowMs) && !g_power.isDark();
+}
+
 void receiveStream(unsigned long nowMs) {
   if (!g_wifi.state().address.empty()) {
     static uint8_t packet[lamp::live::PixelStream::kPacketBytes];
+    const unsigned long startedMs = millis();
     for (int left = lamp::config::kStreamPacketsPerLoop; left > 0; --left) {
-      const size_t size = g_streamSocket.receive(packet, sizeof(packet));
-      if (size == 0) {
+      const unsigned long spentMs = millis() - startedMs;
+      const bool waits = isStreamAwaited(nowMs) && spentMs < lamp::config::kStreamPatienceMs;
+      const size_t size = g_streamSocket.receive(
+          packet, sizeof(packet), waits ? static_cast<uint32_t>(lamp::config::kStreamPatienceMs - spentMs) : 0U);
+      if (size == 0 || g_pixelStream.take(packet, size, nowMs, g_frameBuffer)) {
         break;
       }
-      g_pixelStream.take(packet, size, nowMs);
     }
   }
   g_pixelStream.tidy(nowMs);
   if (g_pixelStream.isOn(nowMs) != g_wasStreaming) {
     g_wasStreaming = !g_wasStreaming;
-    g_crossfade.start(g_frameBuffer, nowMs);
+    if (g_wasStreaming && !lamp::live::PixelStream::kMelts) {
+      g_crossfade.stop();  // The previous picture is already painted over.
+    } else {
+      g_crossfade.start(g_frameBuffer, nowMs);
+    }
   }
 }
 
@@ -839,11 +855,15 @@ void loop() {
     return;
   }
   const unsigned long loopStart = micros();
-  renderFrame(now);
+  if (!renderFrame(now)) {
+    delay(1);  // No whole frame from the network yet; the wait for it is in receiveStream().
+    return;
+  }
   g_lastLoopUs = micros() - loopStart;
   // Cap frame rate for simple effects to avoid burning CPU.
   // Complex effects that already exceed the target are unaffected.
-  if (g_lastLoopUs < lamp::config::kTargetFrameTimeUs) {
+  // A stream sets its own pace, and its next packets may be here already.
+  if (g_lastLoopUs < lamp::config::kTargetFrameTimeUs && !isStreamAwaited(now)) {
     delayMicroseconds(lamp::config::kTargetFrameTimeUs - g_lastLoopUs);
     g_lastLoopUs = micros() - loopStart;  // re-measure to include delay
   }
