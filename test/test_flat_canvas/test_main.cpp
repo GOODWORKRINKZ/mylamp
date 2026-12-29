@@ -158,7 +158,7 @@ layer medium {
 )LUX";
 }
 
-void test_a_large_layer_that_does_not_fit_does_not_reallocate_its_small_neighbours() {
+void test_a_permanently_oversized_layer_reclaims_scratch_only_at_retry_intervals() {
   const lamp::MatrixLayout layout;
   lamp::FrameBuffer frame(layout);
   lamp::live::runtime::LiveProgramService service;
@@ -181,8 +181,9 @@ void test_a_large_layer_that_does_not_fit_does_not_reallocate_its_small_neighbou
     refusals = testheap::refused;
   }
   TEST_ASSERT_TRUE(correct);
-  // One successful allocation per distinct small size, not one per frame.
-  TEST_ASSERT_EQUAL_UINT32(2, grants);
+  // Two working sizes initially, then at most one replacement after each of the three
+  // scheduled retries at frames 16, 32 and 48. No allocations on the intervening frames.
+  TEST_ASSERT_TRUE(grants >= 2 && grants <= 5);
   TEST_ASSERT_TRUE(refusals >= 1 && refusals <= 4);
 }
 
@@ -207,6 +208,129 @@ void test_a_large_layer_recovers_its_soft_edge_after_memory_returns() {
   TEST_ASSERT_EQUAL_UINT8(100, redAt(frame, 20, 2));
 }
 
+// With this placement the red and blue scratch windows are 16x16 and 38x38 cells.
+// Each fits the test budget by itself; keeping both while growing does not.
+const char* almostFullHeap() {
+  return R"LUX(effect "two windows"
+sprite dot {
+  bitmap """
+  #
+  """
+}
+layer red {
+  use dot
+  x = 2.5
+  y = 2
+  scale = 14
+  color rgb(200, 0, 0)
+  smooth = 1
+  z = 1
+}
+layer blue {
+  use dot
+  x = 16.5
+  y = 22
+  scale = 36
+  color rgb(0, 0, 200)
+  smooth = 1
+  visible = 1 - step(1, t)
+  z = 2
+}
+)LUX";
+}
+
+void test_retry_uses_the_whole_budget_and_one_buffer_then_serves_both_layers() {
+  const lamp::MatrixLayout layout;
+  lamp::FrameBuffer frame(layout);
+  lamp::live::runtime::LiveProgramService service;
+  std::vector<lamp::live::Diagnostic> diagnostics;
+  TEST_ASSERT_TRUE(service.runTemporary(almostFullHeap(), diagnostics));
+  lamp::live::runtime::RuntimeContext context;
+  bool held = true, recovered = true, redStayedSmooth = true;
+  size_t granted, refused;
+  {
+    const testheap::Limit budget(32768, 32768);
+    for (int i = 0; i < 64; ++i) {
+      service.render(context, frame);  // The retry must work without advancing effect time.
+      redStayedSmooth &= redAt(frame, 2, 4) == 100 && redAt(frame, 3, 4) == 200;
+      const auto edge = frame.getPixel(24, 16).b;
+      if (i < 16) held &= edge == 0;
+      else recovered &= edge == 100;
+      recovered &= frame.getPixel(24, 17).b == 200;
+    }
+    granted = testheap::granted;
+    refused = testheap::refused;
+  }
+  TEST_ASSERT_TRUE(redStayedSmooth && held);
+  TEST_ASSERT_TRUE_MESSAGE(recovered, "a buffer that fits alone never regained its soft edge");
+  TEST_ASSERT_EQUAL_UINT32(2, granted);
+  TEST_ASSERT_EQUAL_UINT32(1, refused);
+}
+
+void test_an_invisible_layer_does_not_trigger_a_speculative_retry() {
+  const lamp::MatrixLayout layout;
+  lamp::FrameBuffer frame(layout);
+  lamp::live::runtime::LiveProgramService service;
+  std::vector<lamp::live::Diagnostic> diagnostics;
+  TEST_ASSERT_TRUE(service.runTemporary(almostFullHeap(), diagnostics));
+  lamp::live::runtime::RuntimeContext context;
+  bool correct = true;
+  size_t granted, refused;
+  {
+    const testheap::Limit budget(32768, 32768);
+    service.render(context, frame);
+    context.nowMs = 2000;  // Blue disappears before its scheduled retry.
+    for (int i = 0; i < 64; ++i) {
+      service.render(context, frame);
+      correct &= redAt(frame, 2, 4) == 100 && frame.getPixel(24, 17).b == 0;
+    }
+    granted = testheap::granted;
+    refused = testheap::refused;
+  }
+  TEST_ASSERT_TRUE(correct);
+  TEST_ASSERT_EQUAL_UINT32(1, granted);
+  TEST_ASSERT_EQUAL_UINT32(1, refused);
+}
+
+void test_a_permanently_oversized_backdrop_does_not_make_a_recovered_layer_flicker() {
+  // Green is sorted before red and blue. It will never fit. Blue fits on its own;
+  // once it recovers, every following frame must keep its fractional edge.
+  const std::string scene = std::string(almostFullHeap()) + R"LUX(
+layer backdrop {
+  use dot
+  x = 0.5
+  y = 0
+  scale = 64
+  color rgb(0, 200, 0)
+  smooth = 1
+  z = 0
+}
+)LUX";
+  const lamp::MatrixLayout layout;
+  lamp::FrameBuffer frame(layout);
+  lamp::live::runtime::LiveProgramService service;
+  std::vector<lamp::live::Diagnostic> diagnostics;
+  TEST_ASSERT_TRUE(service.runTemporary(scene, diagnostics));
+  lamp::live::runtime::RuntimeContext context;
+  bool otherLayersCorrect = true, blueStayedSmooth = true;
+  size_t granted, refused;
+  {
+    const testheap::Limit budget(32768, 32768);
+    for (int i = 0; i < 64; ++i) {
+      otherLayersCorrect &= service.render(context, frame);
+      otherLayersCorrect &= frame.getPixel(0, 0).g == 0 && frame.getPixel(0, 1).g == 200;
+      otherLayersCorrect &= redAt(frame, 2, 4) == 100 && frame.getPixel(24, 17).b == 200;
+      if (i >= 16) blueStayedSmooth &= frame.getPixel(24, 16).b == 100;
+    }
+    granted = testheap::granted;
+    refused = testheap::refused;
+  }
+  TEST_ASSERT_TRUE(otherLayersCorrect);
+  TEST_ASSERT_TRUE_MESSAGE(blueStayedSmooth, "retrying the oversized layer made a recovered soft edge disappear");
+  TEST_ASSERT_TRUE(granted >= 2 && granted <= 5);
+  TEST_ASSERT_TRUE(refused >= 1 && refused <= 6);
+}
+
 }  // namespace
 
 int main(int, char**) {
@@ -219,7 +343,10 @@ int main(int, char**) {
   RUN_TEST(test_a_line_takes_the_straight_way);
   RUN_TEST(test_status_tells_what_the_canvas_is_like);
   RUN_TEST(test_an_update_is_looked_for_by_the_name_of_the_product);
-  RUN_TEST(test_a_large_layer_that_does_not_fit_does_not_reallocate_its_small_neighbours);
+  RUN_TEST(test_a_permanently_oversized_layer_reclaims_scratch_only_at_retry_intervals);
   RUN_TEST(test_a_large_layer_recovers_its_soft_edge_after_memory_returns);
+  RUN_TEST(test_retry_uses_the_whole_budget_and_one_buffer_then_serves_both_layers);
+  RUN_TEST(test_an_invisible_layer_does_not_trigger_a_speculative_retry);
+  RUN_TEST(test_a_permanently_oversized_backdrop_does_not_make_a_recovered_layer_flicker);
   return UNITY_END();
 }

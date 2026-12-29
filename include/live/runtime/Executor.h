@@ -56,7 +56,6 @@ class Executor {
   static constexpr unsigned kRetryFrames = 16;
   mutable unsigned retryInFrames_ = 0;
   mutable size_t smallestRefusal_ = 0;
-  mutable bool usedDuringWait_ = false;
 };
 
 }  // namespace live::runtime
