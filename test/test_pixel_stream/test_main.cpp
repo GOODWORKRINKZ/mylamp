@@ -171,6 +171,21 @@ void test_without_room_for_frames_the_lamp_keeps_its_picture() {
   TEST_ASSERT_EQUAL_UINT8(70, shown(stream, 1100));
 }
 
+bool lessThanThreeFramesAreHeld() { return testheap::live < 3 * PixelStream::kFrameBytes; }
+
+void test_a_stream_does_not_take_the_room_of_the_network() {
+  PixelStream stream;
+  lamp::networkRoomCheck() = lessThanThreeFramesAreHeld;
+  sendFrame(stream, 50, 1000);
+  const bool began = stream.isOn(1000);
+  const size_t held = testheap::live;
+  lamp::networkRoomCheck() = nullptr;
+  TEST_ASSERT_FALSE(began);
+  TEST_ASSERT_EQUAL_UINT32(0, held);
+  sendFrame(stream, 70, 1100);
+  TEST_ASSERT_TRUE(stream.isOn(1100));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -187,5 +202,6 @@ int main(int argc, char** argv) {
   RUN_TEST(test_chosen_picture_is_not_painted_over);
   RUN_TEST(test_time_goes_round);
   RUN_TEST(test_without_room_for_frames_the_lamp_keeps_its_picture);
+  RUN_TEST(test_a_stream_does_not_take_the_room_of_the_network);
   return UNITY_END();
 }

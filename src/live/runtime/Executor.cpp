@@ -188,8 +188,8 @@ class LayerShader {
       : program_(program), layer_(layer), values_(values), context_(context), xCache_(xCache), yCache_(yCache) {
     useCache_ = shadedPixels >= kAxisCacheThreshold && (!layer.xNodes.empty() || !layer.yNodes.empty());
     // Without room for the tables every pixel is worked out by itself: slower, but the same picture.
-    useCache_ = useCache_ && xCache_.reserve(layer.xNodes.size() * static_cast<size_t>(kCanvasWidthInt)) &&
-                yCache_.reserve(layer.yNodes.size() * static_cast<size_t>(kCanvasHeightInt));
+    useCache_ = useCache_ && xCache_.reserveForLong(layer.xNodes.size() * static_cast<size_t>(kCanvasWidthInt)) &&
+                yCache_.reserveForLong(layer.yNodes.size() * static_cast<size_t>(kCanvasHeightInt));
     if (!useCache_) return;
 
     for (int32_t x = 0; x < kCanvasWidthInt; ++x) {
@@ -256,12 +256,12 @@ bool Executor::prepareSmoothCells(size_t count) const {
     // the heap may fit the new block alone but not alongside the old one. Try the smallest
     // refused size so a huge first layer cannot starve a smaller one later in the same frame.
     const size_t workingCount = smoothCells_.capacity();
-    if (!smoothCells_.reserve(smallestRefusal_)) {
+    if (!smoothCells_.reserveForLong(smallestRefusal_)) {
       // The larger window does not fit even on its own. Reclaim the *previous size*, not
       // just the first small layer's size: a later medium layer must keep its soft edge.
       // Scratch has no live pixels between layers. If even the old size no longer fits,
       // reserve leaves the buffer empty and smaller layers can still try their own sizes.
-      smoothCells_.reserve(workingCount);
+      smoothCells_.reserveForLong(workingCount);
       retryInFrames_ = kRetryFrames;
       return false;
     }
@@ -272,13 +272,21 @@ bool Executor::prepareSmoothCells(size_t count) const {
   // On ordinary growth keep the working window unless its replacement fits. During a wait,
   // requests smaller than the last refusal may still succeed.
   lamp::ScratchBuffer<SmoothCell> replacement;
-  if (!replacement.reserve(count)) {
+  if (!replacement.reserveForLong(count)) {
     smallestRefusal_ = count;
     if (retryInFrames_ == 0) retryInFrames_ = kRetryFrames;
     return false;
   }
   smoothCells_ = std::move(replacement);
   return true;
+}
+
+void Executor::releaseScratch() {
+  xCache_.release();
+  yCache_.release();
+  smoothCells_.release();
+  retryInFrames_ = 0;
+  smallestRefusal_ = 0;
 }
 
 void Executor::render(const CompiledProgram& program, const ExecutionContext& context,

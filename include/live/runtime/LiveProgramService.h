@@ -44,6 +44,9 @@ class LiveProgramService {
   bool render(const RuntimeContext& runtimeContext, lamp::FrameBuffer& frameBuffer,
               const void* clockOverlay = nullptr,
               const std::string& currentTime = "") const;
+  // Something else is on the screen. The program goes on when its turn comes; until then it holds
+  // no memory besides its own.
+  void rest();
 
  private:
   bool compileSource(const std::string& source, CompiledProgram& program,
