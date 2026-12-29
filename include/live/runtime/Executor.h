@@ -33,6 +33,8 @@ class Executor {
  public:
   void render(const CompiledProgram& program, const ExecutionContext& context,
               lamp::FrameBuffer& frameBuffer) const;
+  // Somebody else draws now. The next frame takes the memory again.
+  void releaseScratch();
 
  private:
   // Accumulator cell for sub-pixel ("smooth") layers.

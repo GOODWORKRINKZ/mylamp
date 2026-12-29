@@ -46,6 +46,11 @@ static constexpr int16_t kMaxExpressionDepth = 32;
 // once, and the lamp has some 140 KB free.
 static constexpr size_t kMaxProgramRequestBytes = 20 * 1024;
 
+// The piece of the heap that pictures leave to the network. Measured on an ESP32 with a canvas of
+// 64×64: with 21 KB in one piece a picture sent to the screen is taken, with 17 KB it is refused,
+// and with next to nothing the chip falls out of the network altogether.
+static constexpr size_t kNetworkRoomBytes = 20 * 1024;
+
 // Frame rate cap (~62.5 FPS target, ~125 FPS absolute floor)
 static constexpr uint32_t kTargetFrameTimeUs = 16000;
 static constexpr uint32_t kMinFrameTimeUs = 8000;

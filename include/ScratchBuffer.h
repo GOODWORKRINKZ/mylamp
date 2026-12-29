@@ -7,6 +7,14 @@
 
 namespace lamp {
 
+// Whether the heap, as it is now, still has room for the network: a page, a picture sent to the
+// screen. The board gives its own answer at start; until then there is always room.
+using NetworkRoomCheck = bool (*)();
+inline NetworkRoomCheck& networkRoomCheck() {
+  static NetworkRoomCheck check = nullptr;
+  return check;
+}
+
 // A buffer that grows on demand and, unlike std::vector, says when the heap has no room for it.
 // The firmware is built without exceptions, where a failed allocation of a vector is
 // std::abort(): a picture that needs too much would restart the lamp. Whoever asks for a buffer
@@ -23,6 +31,16 @@ class ScratchBuffer {
     if (!data_) return false;
     capacity_ = count;
     return true;
+  }
+
+  // For what is kept from one frame to the next: the network has to have its room as well. A
+  // picture that takes the rest of the heap cuts the lamp off, and nobody can send it another.
+  bool reserveForLong(size_t count) {
+    if (count <= capacity_) return true;
+    if (!reserve(count)) return false;
+    if (networkRoomCheck() == nullptr || networkRoomCheck()()) return true;
+    release();
+    return false;
   }
 
   void release() {

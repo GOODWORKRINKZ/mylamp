@@ -127,6 +127,10 @@ bool LiveProgramService::render(const RuntimeContext& runtimeContext,
   return true;
 }
 
+void LiveProgramService::rest() {
+  executor_.releaseScratch();
+}
+
 bool LiveProgramService::compileSource(const std::string& source, CompiledProgram& program,
                                        std::vector<lamp::live::Diagnostic>& diagnostics) {
   g_onTheLamp = &activeProgram_;

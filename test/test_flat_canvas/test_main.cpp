@@ -267,6 +267,62 @@ void test_retry_uses_the_whole_budget_and_one_buffer_then_serves_both_layers() {
   TEST_ASSERT_EQUAL_UINT32(1, refused);
 }
 
+// A heap where the network wants all that is left above this many bytes.
+constexpr size_t kForPictures = 16 * 1024;
+size_t g_heldBefore = 0;
+
+bool networkHasItsShare() { return testheap::live - g_heldBefore <= kForPictures; }
+
+struct NetworkShare {
+  NetworkShare() {
+    g_heldBefore = testheap::live;
+    lamp::networkRoomCheck() = networkHasItsShare;
+  }
+  ~NetworkShare() { lamp::networkRoomCheck() = nullptr; }
+};
+
+void test_soft_edges_are_not_paid_for_with_the_room_of_the_network() {
+  const lamp::MatrixLayout layout;
+  lamp::FrameBuffer frame(layout);
+  lamp::live::runtime::LiveProgramService service;
+  std::vector<lamp::live::Diagnostic> diagnostics;
+  TEST_ASSERT_TRUE(service.runTemporary(almostFullHeap(), diagnostics));
+  lamp::live::runtime::RuntimeContext context;
+  bool redStayedSmooth = true, blueWasWhole = true, roomWasLeft = true;
+  {
+    const NetworkShare share;  // The window of the blue layer alone is 28 KB.
+    for (int i = 0; i < 64; ++i) {
+      service.render(context, frame);
+      redStayedSmooth &= redAt(frame, 2, 4) == 100 && redAt(frame, 3, 4) == 200;
+      blueWasWhole &= frame.getPixel(24, 16).b == 0 && frame.getPixel(24, 17).b == 200;
+      roomWasLeft &= networkHasItsShare();
+    }
+  }
+  TEST_ASSERT_TRUE(redStayedSmooth);
+  TEST_ASSERT_TRUE_MESSAGE(blueWasWhole, "without its window a layer is drawn in whole pixels");
+  TEST_ASSERT_TRUE_MESSAGE(roomWasLeft, "a window was kept although the network was left without room");
+  for (int i = 0; i < 16; ++i) service.render(context, frame);
+  TEST_ASSERT_EQUAL_UINT8(100, frame.getPixel(24, 16).b);  // There is room again.
+}
+
+void test_a_program_that_is_not_on_the_screen_holds_no_scratch() {
+  const lamp::MatrixLayout layout;
+  lamp::FrameBuffer frame(layout);
+  lamp::live::runtime::LiveProgramService service;
+  std::vector<lamp::live::Diagnostic> diagnostics;
+  TEST_ASSERT_TRUE(service.runTemporary(almostFullHeap(), diagnostics));
+  lamp::live::runtime::RuntimeContext context;
+  const size_t before = testheap::live;
+  service.render(context, frame);
+  TEST_ASSERT_TRUE(testheap::live > before);
+  service.rest();
+  TEST_ASSERT_EQUAL_UINT32(before, testheap::live);
+  service.rest();
+  service.render(context, frame);
+  TEST_ASSERT_EQUAL_UINT8(100, frame.getPixel(24, 16).b);  // Its turn has come, and it is as it was.
+  TEST_ASSERT_EQUAL_UINT8(100, redAt(frame, 2, 4));
+}
+
 void test_an_invisible_layer_does_not_trigger_a_speculative_retry() {
   const lamp::MatrixLayout layout;
   lamp::FrameBuffer frame(layout);
@@ -346,6 +402,8 @@ int main(int, char**) {
   RUN_TEST(test_a_permanently_oversized_layer_reclaims_scratch_only_at_retry_intervals);
   RUN_TEST(test_a_large_layer_recovers_its_soft_edge_after_memory_returns);
   RUN_TEST(test_retry_uses_the_whole_budget_and_one_buffer_then_serves_both_layers);
+  RUN_TEST(test_soft_edges_are_not_paid_for_with_the_room_of_the_network);
+  RUN_TEST(test_a_program_that_is_not_on_the_screen_holds_no_scratch);
   RUN_TEST(test_an_invisible_layer_does_not_trigger_a_speculative_retry);
   RUN_TEST(test_a_permanently_oversized_backdrop_does_not_make_a_recovered_layer_flicker);
   return UNITY_END();

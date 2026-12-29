@@ -67,7 +67,7 @@ void PixelStream::take(const uint8_t* packet, size_t size, uint32_t nowMs) {
 }
 
 bool PixelStream::reserveFrames() {
-  if (incoming_.reserve(kFrameBytes) && from_.reserve(kFrameBytes) && to_.reserve(kFrameBytes)) return true;
+  if (incoming_.reserveForLong(kFrameBytes) && from_.reserveForLong(kFrameBytes) && to_.reserveForLong(kFrameBytes)) return true;
   incoming_.release();
   from_.release();
   to_.release();

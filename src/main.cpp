@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <LittleFS.h>
 #include <WiFi.h>
+#include <esp_heap_caps.h>
 #include <esp_system.h>
 #include <esp_task_wdt.h>
 
@@ -219,9 +220,11 @@ bool isGuestOnScreen() {
 
 void renderFrame(unsigned long nowMs) {
   if (g_pixelStream.isOn(nowMs)) {
+    g_liveProgramService.rest();
     g_pixelStream.draw(nowMs, g_frameBuffer);
     g_lastRenderMs = nowMs;
   } else if (isGuestOnScreen()) {
+    g_liveProgramService.rest();
     lamp::guest()->draw(nowMs, g_frameBuffer);
     g_lastRenderMs = nowMs;
   } else {
@@ -237,6 +240,7 @@ void renderFrame(unsigned long nowMs) {
 // again and again: a stray pulse on the data line can light a pixel.
 void restInTheDark(unsigned long nowMs) {
   g_fps = 0;
+  g_liveProgramService.rest();
   if (nowMs - g_lastDarkFrameMs >= lamp::config::kDarkFrameIntervalMs) {
     g_lastDarkFrameMs = nowMs;
     g_frameBuffer.clear();
@@ -756,7 +760,13 @@ void watchLoop() {
 
 }  // namespace
 
+// Counts only the memory that bytes can be put into: ESP.getFreeHeap() adds the instruction RAM.
+bool hasRoomForNetwork() {
+  return heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) >= lamp::config::kNetworkRoomBytes;
+}
+
 void setup() {
+  lamp::networkRoomCheck() = hasRoomForNetwork;
   // A new firmware is watched from its first step: one that freezes while starting has to
   // give way to the previous one, and only a restart makes it do so.
   const bool onProbation = lamp::update::isRunningImageOnProbation();
