@@ -22,8 +22,13 @@ std::vector<uint8_t> packet(size_t offset, size_t length, uint8_t value, uint8_t
   return bytes;
 }
 
+// The small canvas of the lamp: a frame waits in the stream itself, what is on the lamp is not touched.
 void send(PixelStream& stream, const std::vector<uint8_t>& bytes, uint32_t nowMs) {
-  stream.take(bytes.data(), bytes.size(), nowMs);
+  static lamp::MatrixLayout layout;
+  lamp::FrameBuffer onTheLamp(layout);
+  onTheLamp.fill(lamp::Rgb{1, 2, 3});
+  TEST_ASSERT_FALSE(stream.take(bytes.data(), bytes.size(), nowMs, onTheLamp));
+  TEST_ASSERT_EQUAL_UINT8(1, onTheLamp.getPixel(0, 0).r);
 }
 
 void sendFrame(PixelStream& stream, uint8_t value, uint32_t nowMs) {
@@ -31,10 +36,10 @@ void sendFrame(PixelStream& stream, uint8_t value, uint32_t nowMs) {
   send(stream, packet(kFirstPart, PixelStream::kFrameBytes - kFirstPart, value, kPush), nowMs);
 }
 
-uint8_t shown(const PixelStream& stream, uint32_t nowMs, int16_t row = 0, int16_t column = 0) {
+uint8_t shown(PixelStream& stream, uint32_t nowMs, int16_t row = 0, int16_t column = 0) {
   static lamp::MatrixLayout layout;
   lamp::FrameBuffer frame(layout);
-  stream.draw(nowMs, frame);
+  TEST_ASSERT_TRUE(stream.draw(nowMs, frame));
   return frame.getPixel(row, column).r;
 }
 

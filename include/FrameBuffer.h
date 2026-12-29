@@ -31,6 +31,9 @@ class FrameBuffer {
   uint16_t size() const;
   /// All pixels in the order of the data line, to be mixed into a later frame.
   const std::vector<Rgb>& pixels() const;
+  /// Bytes of RGB as they come over the network: row by row from the top, the first of them being
+  /// number `offset` of the frame. They may begin and end in the middle of a pixel.
+  void paste(const uint8_t* rgb, size_t length, size_t offset);
   /// Puts share/255 of `other` over what is left of this frame.
   void mix(const std::vector<Rgb>& other, uint8_t share);
   void mix(const Rgb* other, size_t count, uint8_t share);

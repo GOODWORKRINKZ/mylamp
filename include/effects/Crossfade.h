@@ -16,6 +16,8 @@ class Crossfade {
   // room for one: otherwise the new picture simply appears, which is better than a restart.
   void start(const FrameBuffer& shown, uint32_t nowMs);
   void blend(FrameBuffer& frame, uint32_t nowMs);
+  // The new picture is simply there, and the memory is wanted elsewhere.
+  void stop();
 
  private:
   ScratchBuffer<Rgb> previous_;  // without memory when nothing is melting
