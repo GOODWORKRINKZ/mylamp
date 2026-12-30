@@ -64,6 +64,7 @@ std::string buildStatusJson(const StatusSnapshot& snapshot) {
   appendText(fields, "currentTime", snapshot.currentTime);
   appendText(fields, "sensorStatus", snapshot.sensorStatus);
   appendReading(fields, "temperatureC", snapshot.sensorAvailable, snapshot.temperatureC);
+  appendReading(fields, "temperatureOffsetC", snapshot.sensorAvailable, snapshot.temperatureOffsetC);
   appendReading(fields, "humidityPercent", snapshot.sensorAvailable, snapshot.humidityPercent);
   appendText(fields, "activeEffect", snapshot.activeEffect);
   appendText(fields, "activePresetId", snapshot.activePresetId);

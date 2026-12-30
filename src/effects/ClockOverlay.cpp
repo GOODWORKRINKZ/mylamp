@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -171,12 +172,12 @@ void ClockOverlay::render(const std::string& currentTime, lamp::FrameBuffer& fra
                              - kTotal - kOverlayMarginRight + yOffset;
 
     char buf[6];
-    snprintf(buf, sizeof(buf), "%d", static_cast<int>(temperatureC));
+    snprintf(buf, sizeof(buf), "%ld", std::lround(temperatureC));
     drawString(sx, sensorY, buf, kTempColor, frameBuffer, blendMode, alpha);
     int16_t sy = sensorY + static_cast<int16_t>(strlen(buf)) * (kDigitWidth + kDigitGap);
     drawChar(sx, sy, 'C', kTempColor, frameBuffer, blendMode, alpha);
     sy += kDigitWidth + kDigitGap + 2;
-    snprintf(buf, sizeof(buf), "%d", static_cast<int>(humidityPercent));
+    snprintf(buf, sizeof(buf), "%ld", std::lround(humidityPercent));
     drawString(sx, sy, buf, kHumColor, frameBuffer, blendMode, alpha);
     sy += static_cast<int16_t>(strlen(buf)) * (kDigitWidth + kDigitGap);
     drawChar(sx, sy, '%', kHumColor, frameBuffer, blendMode, alpha);

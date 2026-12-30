@@ -5,11 +5,13 @@ import type { ClockPayload, StatusPayload, TimeSettingsPayload } from "../dev/mo
 import { describeClock, describeClockLine, explainClockError, timezones } from "./clockMessages";
 import { getInputValue, setElementDisabled, setInputValue, setText, toggleElementHidden } from "./dom";
 import { askLamp, codeOf } from "./lampApi";
+import { renderThermometerForm, ThermometerPanel } from "./thermometerPanel";
 
 const answerPatienceMs = 4000;
 
 export type ClockPanelOptions = {
   headers: () => Record<string, string>;
+  onLampChanged: () => void;
 };
 
 export function renderClockModal(): string {
@@ -37,7 +39,7 @@ export function renderClockModal(): string {
           <div class="modal__actions">
             <button id="clock-save-button" type="submit">Сохранить</button>
           </div>
-        </form>
+        </form>${renderThermometerForm()}
       </section>
     </div>`;
 }
@@ -49,8 +51,10 @@ export class ClockPanel {
   private saving = false;
   // Why the last saving failed. It stays on the screen until the next one.
   private complaint = "";
+  private readonly thermometer: ThermometerPanel;
 
   constructor(private readonly options: ClockPanelOptions) {
+    this.thermometer = new ThermometerPanel(options);
     this.bindWindow();
     this.bindForm();
   }
@@ -92,6 +96,7 @@ export class ClockPanel {
     this.syncControls();
     toggleElementHidden("clock-modal", false);
     void this.load();
+    this.thermometer.show();
   }
 
   private closeWindow(): void {

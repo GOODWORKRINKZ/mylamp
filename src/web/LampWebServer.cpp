@@ -183,6 +183,10 @@ void LampWebServer::setPowerCallbacks(PowerGetter getter, PowerSetter setter) {
   setPower_ = setter;
 }
 
+void LampWebServer::setThermometerCallback(ThermometerGetter getter) {
+  getThermometer_ = getter;
+}
+
 void LampWebServer::registerRoutes() {
   server_.on("/", [this]() { handleRoot(); });
   server_.on("/draw", [this]() { handleRoot(); });  // the same page, opened where one draws
@@ -194,6 +198,8 @@ void LampWebServer::registerRoutes() {
   server_.on("/api/settings/network", HTTP_POST, [this]() { handleUpdateNetworkSettings(); });
   server_.on("/api/settings/time", HTTP_GET, [this]() { handleGetTimeSettings(); });
   server_.on("/api/settings/time", HTTP_POST, [this]() { handleUpdateTimeSettings(); });
+  server_.on("/api/settings/sensor", HTTP_GET, [this]() { handleGetThermometer(); });
+  server_.on("/api/settings/sensor", HTTP_POST, [this]() { handleSetThermometer(); });
   server_.on("/api/time", HTTP_GET, [this]() { handleTimeStatus(); });
   server_.on("/api/frame", HTTP_GET, [this]() { handleFrame(); });
   server_.on("/api/power", HTTP_GET, [this]() { handleGetPower(); });
@@ -389,6 +395,34 @@ void LampWebServer::handleUpdateDisplaySettings() {
   settings.display.brightness = settings::normalizeBrightness(raw.toInt());
   saveSettings_(settings);
   server_.send(200, "application/json", buildDisplaySettingsJson(settings).c_str());
+}
+
+void LampWebServer::handleGetThermometer() {
+  if (!getThermometer_) {
+    server_.send(500, "application/json", "{\"error\":\"sensor unavailable\"}");
+    return;
+  }
+
+  server_.send(200, "application/json", buildThermometerJson(getThermometer_()).c_str());
+}
+
+void LampWebServer::handleSetThermometer() {
+  if (!getSettings_ || !saveSettings_ || !getThermometer_) {
+    server_.send(500, "application/json", "{\"error\":\"settings unavailable\"}");
+    return;
+  }
+
+  settings::AppSettings settings = getSettings_();
+  std::string error;
+  if (server_.arg("reset") == "1") {
+    settings.thermometer = settings::ThermometerSettings();
+  } else if (!applyActualTemperature(server_.arg("actualC").c_str(), getThermometer_(), settings, error)) {
+    server_.send(400, "application/json", ("{\"error\":\"" + error + "\"}").c_str());
+    return;
+  }
+
+  saveSettings_(settings);
+  server_.send(200, "application/json", buildThermometerJson(getThermometer_()).c_str());
 }
 
 void LampWebServer::handleGetUpdateSettings() {
