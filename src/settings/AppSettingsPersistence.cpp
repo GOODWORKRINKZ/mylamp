@@ -17,8 +17,8 @@ constexpr char kNetworkClientPasswordKey[] = "network.clPass";
 constexpr char kClockTimezoneKey[] = "clock.timezone";
 constexpr char kUpdateChannelKey[] = "update.channel";
 constexpr char kDisplayBrightnessKey[] = "display.bright";
-// Thousandths of a degree per watt.
-constexpr char kThermometerKey[] = "sensor.mKPerW";
+// Thousandths of a degree.
+constexpr char kThermometerKey[] = "sensor.restMilC";
 
 }  // namespace
 
@@ -49,7 +49,7 @@ AppSettings AppSettingsPersistence::load(const ISettingsBackend& backend) const 
     settings.display.brightness = normalizeBrightness(std::strtol(stringValue.c_str(), nullptr, 10));
   }
   if (backend.getString(kThermometerKey, stringValue) && !stringValue.empty()) {
-    settings.thermometer.degreesPerWatt = std::strtol(stringValue.c_str(), nullptr, 10) / 1000.0f;
+    settings.thermometer.warmthAtRestC = std::strtol(stringValue.c_str(), nullptr, 10) / 1000.0f;
   }
 
   return settings;
@@ -64,7 +64,7 @@ void AppSettingsPersistence::save(const AppSettings& settings, ISettingsBackend&
   backend.putString(kUpdateChannelKey, normalizeUpdateChannel(settings.update.channel));
   backend.putString(kDisplayBrightnessKey, std::to_string(normalizeBrightness(settings.display.brightness)));
   backend.putString(kThermometerKey,
-                    std::to_string(std::lround(settings.thermometer.degreesPerWatt * 1000.0f)));
+                    std::to_string(std::lround(settings.thermometer.warmthAtRestC * 1000.0f)));
 }
 
 const char* AppSettingsPersistence::networkModeToString(network::NetworkMode mode) {

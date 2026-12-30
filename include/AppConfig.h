@@ -30,11 +30,13 @@ static constexpr uint32_t kNetworkChangeDelayMs = 500;
 static constexpr uint32_t kSensorRefreshIntervalMs = 5000;
 static constexpr uint8_t kSensorStaleReadLimit = 12;
 
-// How the lamp warms its own sensor, see sensors/RoomAir.h: how long its body takes to warm up,
-// and by how much, until a real thermometer has been asked. The one that has been watched stood
-// at 36.5 degrees with 10 W in a room of about 22.5.
+// How the lamp warms its own sensor, see sensors/RoomAir.h. A lamp has been watched for two hours
+// and a half, once a minute, while its pictures took from 2 to 11 W: its body warms up in twenty
+// minutes, and a watt of light is half a degree. The warmth at rest is a guess for a room of about
+// 23 degrees, until a real thermometer has been asked.
 static constexpr uint32_t kWarmthSettlesMs = 20UL * 60UL * 1000UL;
-static constexpr float kDegreesPerWatt = 1.4f;
+static constexpr float kDegreesPerLightWatt = 0.5f;
+static constexpr float kWarmthAtRestC = 10.0f;
 
 // The loop task is restarted together with the lamp when it gives no sign of life for this
 // long. The slowest honest step is opening an HTTPS connection with a redirect on a bad link:
