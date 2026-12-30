@@ -413,7 +413,7 @@ lamp::sensors::Air airInside() {
 
 void takeWarmthOff() {
   g_roomAir = lamp::sensors::airInRoom(airInside(),
-                                       g_settings.thermometer.degreesPerWatt * g_warmth.watts());
+                                       g_warmth.warmerByC(g_settings.thermometer.warmthAtRestC));
 }
 
 void refreshSensorState(uint32_t elapsedMs) {
@@ -423,7 +423,7 @@ void refreshSensorState(uint32_t elapsedMs) {
   }
   g_sensorState = g_sensorRuntimeService.refresh(g_sensorState, g_sensorSource);
   // The picture of one moment in five seconds: over twenty minutes that is enough.
-  g_warmth.add(lamp::sensors::wattsOf(g_frameBuffer, shownBrightness()), elapsedMs);
+  g_warmth.add(lamp::sensors::lightWattsOf(g_frameBuffer, shownBrightness()), elapsedMs);
   takeWarmthOff();
 }
 
@@ -432,7 +432,7 @@ lamp::web::ThermometerReading readThermometer() {
   reading.available = g_sensorState.available;
   reading.inside = airInside();
   reading.room = g_roomAir;
-  reading.watts = g_warmth.watts();
+  reading.warmth = g_warmth;
   return reading;
 }
 

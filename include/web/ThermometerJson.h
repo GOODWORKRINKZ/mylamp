@@ -11,7 +11,7 @@ struct ThermometerReading {
   bool available = false;
   sensors::Air inside;  // at the sensor, warmed by the lamp
   sensors::Air room;    // what the lamp shows
-  float watts = 0.0f;   // see sensors::Warmth
+  sensors::Warmth warmth;
 };
 
 std::string buildThermometerJson(const ThermometerReading& reading);

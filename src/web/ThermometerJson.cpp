@@ -11,10 +11,11 @@ namespace {
 constexpr float kColdestRoomC = -30.0f;
 constexpr float kWarmestRoomC = 60.0f;
 // A lamp switched on a minute ago has not warmed anything yet, and there is nothing to learn from.
-constexpr float kLeastWatts = 1.0f;
+// Half of its warmth takes a quarter of an hour.
+constexpr float kLeastSettled = 0.5f;
 // The sensor may be a bit wrong by itself, so the least is not zero.
-constexpr float kLeastDegreesPerWatt = -1.0f;
-constexpr float kMostDegreesPerWatt = 8.0f;
+constexpr float kLeastWarmthAtRestC = -3.0f;
+constexpr float kMostWarmthAtRestC = 25.0f;
 
 std::string describe(const ThermometerReading& reading, float value) {
   return reading.available ? formatDecimal(value) : "null";
@@ -45,16 +46,19 @@ bool applyActualTemperature(const std::string& actualC, const ThermometerReading
     error = "no-sensor";
     return false;
   }
-  if (reading.watts < kLeastWatts) {
+  if (reading.warmth.settled() < kLeastSettled) {
     error = "not-warm-yet";
     return false;
   }
-  const float degreesPerWatt = (reading.inside.temperatureC - actual) / reading.watts;
-  if (degreesPerWatt < kLeastDegreesPerWatt || degreesPerWatt > kMostDegreesPerWatt) {
+  // What the light gives is known; the rest of the difference is the warmth at rest.
+  const float ofLightC = reading.warmth.warmerByC(0.0f);
+  const float atRestC =
+      (reading.inside.temperatureC - actual - ofLightC) / reading.warmth.settled();
+  if (atRestC < kLeastWarmthAtRestC || atRestC > kMostWarmthAtRestC) {
     error = "too-far";
     return false;
   }
-  settings.thermometer.degreesPerWatt = degreesPerWatt;
+  settings.thermometer.warmthAtRestC = atRestC;
   return true;
 }
 

@@ -293,7 +293,7 @@ function setThermometer(status, actualC) {
     return "no-sensor";
   }
   const { rawC } = reportThermometer(status);
-  if (rawC - actual > 50 || rawC - actual < -7) {
+  if (rawC - actual > 28 || rawC - actual < 0) {
     return "too-far";
   }
   Object.assign(status, { temperatureC: actual, sensorC: rawC });
