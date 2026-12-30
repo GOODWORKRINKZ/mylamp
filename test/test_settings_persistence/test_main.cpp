@@ -153,15 +153,15 @@ void test_save_normalizes_invalid_update_channel_to_stable() {
 void test_what_the_thermometer_has_learned_outlives_a_restart() {
   FakeSettingsBackend backend;
   lamp::settings::AppSettingsPersistence persistence;
-  TEST_ASSERT_EQUAL_FLOAT(lamp::config::kDegreesPerWatt,
-                          persistence.load(backend).thermometer.degreesPerWatt);
+  TEST_ASSERT_EQUAL_FLOAT(lamp::config::kWarmthAtRestC,
+                          persistence.load(backend).thermometer.warmthAtRestC);
 
-  for (const float learned : {2.125f, 0.0f, -0.25f}) {
+  for (const float learned : {12.125f, 0.0f, -0.25f}) {
     lamp::settings::AppSettings settings;
-    settings.thermometer.degreesPerWatt = learned;
+    settings.thermometer.warmthAtRestC = learned;
     persistence.save(settings, backend);
     assert_all_keys_fit_nvs_limit(backend);
-    TEST_ASSERT_FLOAT_WITHIN(0.001f, learned, persistence.load(backend).thermometer.degreesPerWatt);
+    TEST_ASSERT_FLOAT_WITHIN(0.001f, learned, persistence.load(backend).thermometer.warmthAtRestC);
   }
 }
 

@@ -23,8 +23,8 @@ struct DisplaySettings {
 };
 
 struct ThermometerSettings {
-  // By how much one watt the lamp takes warms the sensor inside it.
-  float degreesPerWatt = config::kDegreesPerWatt;
+  // By how much a lamp with a dark picture warms the sensor inside it, see sensors/RoomAir.h.
+  float warmthAtRestC = config::kWarmthAtRestC;
 };
 
 struct AppSettings {

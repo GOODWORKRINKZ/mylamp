@@ -14,8 +14,6 @@ namespace {
 constexpr float kRedWatts = 0.080f;
 constexpr float kGreenWatts = 0.055f;
 constexpr float kBlueWatts = 0.075f;
-constexpr float kDarkPixelWatts = 0.005f;
-constexpr float kProcessorWatts = 0.4f;
 
 // Pressure of saturated water vapour, the Magnus formula, hPa.
 float saturationPressure(float temperatureC) {
@@ -24,7 +22,7 @@ float saturationPressure(float temperatureC) {
 
 }  // namespace
 
-float wattsOf(const FrameBuffer& frame, uint8_t brightness) {
+float lightWattsOf(const FrameBuffer& frame, uint8_t brightness) {
   uint32_t red = 0;
   uint32_t green = 0;
   uint32_t blue = 0;
@@ -33,22 +31,30 @@ float wattsOf(const FrameBuffer& frame, uint8_t brightness) {
     green += pixel.g;
     blue += pixel.b;
   }
-  const float litWatts = (red * kRedWatts + green * kGreenWatts + blue * kBlueWatts) / 255.0f;
-  return kProcessorWatts + frame.size() * kDarkPixelWatts + litWatts * brightness / 255.0f;
+  const float atFullBrightness =
+      (red * kRedWatts + green * kGreenWatts + blue * kBlueWatts) / 255.0f;
+  return atFullBrightness * brightness / 255.0f;
 }
 
-Warmth::Warmth(bool startsWarm) : weightMs_(startsWarm ? 0 : config::kWarmthSettlesMs) {}
+Warmth::Warmth(bool startsWarm)
+    : weightMs_(startsWarm ? 0 : config::kWarmthSettlesMs), settled_(startsWarm ? 1.0f : 0.0f) {}
 
-void Warmth::add(float watts, uint32_t elapsedMs) {
+void Warmth::add(float lightWatts, uint32_t elapsedMs) {
   if (elapsedMs == 0) {
     return;
   }
   weightMs_ = std::min(weightMs_ + elapsedMs, config::kWarmthSettlesMs);
-  watts_ += (watts - watts_) * std::min(1.0f, static_cast<float>(elapsedMs) / weightMs_);
+  const float share = std::min(1.0f, static_cast<float>(elapsedMs) / weightMs_);
+  settled_ += (1.0f - settled_) * share;
+  lightWatts_ += (lightWatts - lightWatts_) * share;
 }
 
-float Warmth::watts() const {
-  return watts_;
+float Warmth::warmerByC(float atRestC) const {
+  return settled_ * atRestC + lightWatts_ * config::kDegreesPerLightWatt;
+}
+
+float Warmth::settled() const {
+  return settled_;
 }
 
 Air airInRoom(const Air& inside, float warmthC) {
