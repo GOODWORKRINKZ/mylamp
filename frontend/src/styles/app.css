@@ -860,6 +860,7 @@ button:disabled, .field-stack input:disabled, .field-stack select:disabled {
   padding: 1rem;
   overflow: auto;
 }
+.modal__body h3 { margin: 0; }
 .modal__summary { color: var(--text); }
 .modal__hint { font-size: 0.85rem; color: var(--muted); }
 .modal__hint code { white-space: nowrap; }

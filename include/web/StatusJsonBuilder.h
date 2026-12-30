@@ -26,6 +26,7 @@ struct StatusSnapshot {
   std::string sensorStatus;
   bool sensorAvailable = false;
   float temperatureC = 0.0f;
+  float temperatureOffsetC = 0.0f;  // what the lamp has added to the sensor, see sensors/RoomAir.h
   float humidityPercent = 0.0f;
   std::string activeEffect;
   std::string activePresetId;

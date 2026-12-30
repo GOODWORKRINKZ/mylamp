@@ -88,6 +88,14 @@ export type TimeSettingsPayload = {
   timezone: string;
 };
 
+export type ThermometerPayload = {
+  temperatureC: number | null;
+  humidityPercent: number | null;
+  rawC: number | null;
+  rawHumidityPercent: number | null;
+  offsetC: number | null;
+};
+
 export type ClockPayload = {
   currentTime: string;
   timezone: string;

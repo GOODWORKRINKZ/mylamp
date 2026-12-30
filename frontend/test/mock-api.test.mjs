@@ -248,6 +248,26 @@ async function testClock(baseUrl) {
   assert.equal((hours * 60 + minutes) * 60 + seconds, secondsOfDay);
 }
 
+// Told the truth once, the lamp shows it everywhere.
+async function testThermometer(baseUrl) {
+  const { ask, save } = await openScenario(baseUrl, "happy-path");
+  const { payload: before } = await ask("/api/settings/sensor");
+  assert.equal(before.offsetC, -14);
+  assert.equal((await ask("/api/status")).payload.temperatureC, before.temperatureC);
+
+  const { statusCode, payload } = await save("/api/settings/sensor", "actualC=21.5");
+  assert.equal(statusCode, 200);
+  assert.deepEqual([payload.temperatureC, payload.rawC], [21.5, before.rawC]);
+  assert.equal((await ask("/api/status")).payload.temperatureC, 21.5);
+
+  for (const [form, error] of [["", "invalid-temperature"], ["actualC=22,5", "invalid-temperature"], ["actualC=60", "too-far"]]) {
+    assert.deepEqual(await save("/api/settings/sensor", form), { statusCode: 400, payload: { error } });
+  }
+  const missing = await openScenario(baseUrl, "sensor-missing");
+  assert.equal((await missing.ask("/api/settings/sensor")).payload.temperatureC, null);
+  assert.equal((await missing.save("/api/settings/sensor", "actualC=22")).payload.error, "no-sensor");
+}
+
 async function main() {
   const { server, baseUrl } = await startMockServer();
 
@@ -391,6 +411,7 @@ async function main() {
 
     await testNetworkMoves(baseUrl);
     await testClock(baseUrl);
+    await testThermometer(baseUrl);
     await testPower(baseUrl);
   } finally {
     await cleanup();

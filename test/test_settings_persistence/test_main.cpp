@@ -150,6 +150,21 @@ void test_save_normalizes_invalid_update_channel_to_stable() {
   TEST_ASSERT_EQUAL_STRING("stable", backend.values["update.channel"].c_str());
 }
 
+void test_what_the_thermometer_has_learned_outlives_a_restart() {
+  FakeSettingsBackend backend;
+  lamp::settings::AppSettingsPersistence persistence;
+  TEST_ASSERT_EQUAL_FLOAT(lamp::config::kDegreesPerWatt,
+                          persistence.load(backend).thermometer.degreesPerWatt);
+
+  for (const float learned : {2.125f, 0.0f, -0.25f}) {
+    lamp::settings::AppSettings settings;
+    settings.thermometer.degreesPerWatt = learned;
+    persistence.save(settings, backend);
+    assert_all_keys_fit_nvs_limit(backend);
+    TEST_ASSERT_FLOAT_WITHIN(0.001f, learned, persistence.load(backend).thermometer.degreesPerWatt);
+  }
+}
+
 void test_settings_access_load_skips_unready_backend() {
   FakeSettingsBackend backend;
   backend.ready = false;
@@ -196,6 +211,7 @@ int main(int argc, char** argv) {
   RUN_TEST(test_load_replaces_an_unknown_timezone);
   RUN_TEST(test_save_persists_network_clock_and_update_settings);
   RUN_TEST(test_save_normalizes_invalid_update_channel_to_stable);
+  RUN_TEST(test_what_the_thermometer_has_learned_outlives_a_restart);
   RUN_TEST(test_settings_access_load_skips_unready_backend);
   RUN_TEST(test_settings_access_save_skips_unready_backend);
   return UNITY_END();

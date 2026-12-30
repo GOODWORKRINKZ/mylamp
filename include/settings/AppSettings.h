@@ -22,11 +22,17 @@ struct DisplaySettings {
   uint8_t brightness = config::kDefaultBrightness;
 };
 
+struct ThermometerSettings {
+  // By how much one watt the lamp takes warms the sensor inside it.
+  float degreesPerWatt = config::kDegreesPerWatt;
+};
+
 struct AppSettings {
   network::NetworkSettings network;
   ClockSettings clock;
   UpdateSettings update;
   DisplaySettings display;
+  ThermometerSettings thermometer;
 
   AppSettings() {
     network.accessPointName = config::kAccessPointPrefix;

@@ -22,6 +22,7 @@
 #include "web/PowerApi.h"
 #include "web/PresetApi.h"
 #include "web/StatusJsonBuilder.h"
+#include "web/ThermometerJson.h"
 #include "web/TimeSettingsJson.h"
 #include "web/TimeStatusJson.h"
 
@@ -40,6 +41,7 @@ class LampWebServer {
   using FrameProvider = std::function<void(std::vector<uint8_t>& out)>;
   using PowerGetter = std::function<PowerStatus()>;
   using PowerSetter = std::function<void(const PowerRequest&)>;
+  using ThermometerGetter = std::function<ThermometerReading()>;
 
   LampWebServer();
 
@@ -66,6 +68,7 @@ class LampWebServer {
   void setTimeStatusCallback(TimeStatusGetter getter);
   void setFrameProvider(FrameProvider provider);
   void setPowerCallbacks(PowerGetter getter, PowerSetter setter);
+  void setThermometerCallback(ThermometerGetter getter);
 
  private:
   void registerRoutes();
@@ -85,6 +88,8 @@ class LampWebServer {
   void handleSetPower();
   void handleGetDisplaySettings();
   void handleUpdateDisplaySettings();
+  void handleGetThermometer();
+  void handleSetThermometer();
   void handleGetUpdateSettings();
   void handleUpdateSettings();
   void handleCurrentUpdate();
@@ -119,6 +124,7 @@ class LampWebServer {
   FrameProvider frameProvider_;
   PowerGetter getPower_;
   PowerSetter setPower_;
+  ThermometerGetter getThermometer_;
   std::vector<uint8_t> frameScratch_;
   live::PresetRepository* presetRepository_ = nullptr;
   live::PlaylistRepository* playlistRepository_ = nullptr;
