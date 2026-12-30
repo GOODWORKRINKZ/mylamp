@@ -85,6 +85,7 @@ void test_status_json_escapes_quotes_and_backslashes() {
   snapshot.sensorStatus = "Sensor: ok";
   snapshot.sensorAvailable = true;
   snapshot.temperatureC = 23.5f;
+  snapshot.temperatureOffsetC = -13.25f;
   snapshot.humidityPercent = 48.25f;
   snapshot.activeEffect = "debug-columns";
   snapshot.activePresetId = "soft_clock";
@@ -103,6 +104,7 @@ void test_status_json_escapes_quotes_and_backslashes() {
   TEST_ASSERT_NOT_EQUAL(-1, static_cast<int>(json.find("checksum \\\"mismatch\\\"")));
   TEST_ASSERT_NOT_EQUAL(-1, static_cast<int>(json.find("\"currentTime\":\"12:34:56\"")));
   TEST_ASSERT_NOT_EQUAL(-1, static_cast<int>(json.find("\"temperatureC\":23.5")));
+  TEST_ASSERT_NOT_EQUAL(-1, static_cast<int>(json.find("\"temperatureOffsetC\":-13.25")));
   TEST_ASSERT_NOT_EQUAL(-1, static_cast<int>(json.find("\"humidityPercent\":48.25")));
   TEST_ASSERT_NOT_EQUAL(-1, static_cast<int>(json.find("\"activePresetName\":\"Soft \\\"Clock\\\"\"")));
   TEST_ASSERT_NOT_EQUAL(-1, static_cast<int>(json.find("\"autoplayEnabled\":false")));

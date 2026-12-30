@@ -34,6 +34,7 @@
 #include "live/PresetRepository.h"
 #include "sensors/Aht30Source.h"
 #include "sensors/ISensorSource.h"
+#include "sensors/RoomAir.h"
 #include "sensors/SensorRuntimeService.h"
 #include "sensors/WireBus.h"
 #include "settings/AppSettings.h"
@@ -104,6 +105,8 @@ lamp::sensors::WireBus g_i2cBus;
 lamp::sensors::Aht30Source g_sensorSource(g_i2cBus);
 lamp::sensors::SensorRuntimeService g_sensorRuntimeService;
 lamp::sensors::RuntimeSensorState g_sensorState;
+lamp::sensors::Warmth g_warmth;
+lamp::sensors::Air g_roomAir;
 lamp::update::ArduinoGitHubReleaseSource g_releaseSource(lamp::BuildInfo::githubRepo);
 lamp::update::FirmwareImageWriter g_firmwareWriter;
 lamp::update::Esp32FirmwareInstaller g_firmwareInstaller(g_firmwareWriter);
@@ -150,8 +153,8 @@ void renderEffectPass(unsigned long nowMs) {
   runtimeContext.nowMs = static_cast<uint32_t>(nowMs);
   runtimeContext.deltaMs = static_cast<uint32_t>(deltaMs);
   runtimeContext.sensorAvailable = g_sensorState.available;
-  runtimeContext.temperatureC = g_sensorState.temperatureC;
-  runtimeContext.humidityPercent = g_sensorState.humidityPercent;
+  runtimeContext.temperatureC = g_roomAir.temperatureC;
+  runtimeContext.humidityPercent = g_roomAir.humidityPercent;
 
   const bool liveRendered =
       g_liveProgramService.render(runtimeContext, g_frameBuffer, &g_clockOverlay, g_clock.text());
@@ -176,7 +179,7 @@ void renderOverlayPass(unsigned long nowMs) {
   // Clock for live effects rendered inside Executor via z-sorting
   if (g_liveProgramService.state().active) return;
   g_clockOverlay.render(g_clock.text(), g_frameBuffer, static_cast<uint32_t>(nowMs),
-                        g_sensorState.temperatureC, g_sensorState.humidityPercent,
+                        g_roomAir.temperatureC, g_roomAir.humidityPercent,
                         g_sensorState.available);
 }
 
@@ -194,10 +197,12 @@ void captureLogicalFrame(std::vector<uint8_t>& out) {
   }
 }
 
+uint8_t shownBrightness() {
+  return g_power.dimmed(lamp::settings::normalizeBrightness(g_settings.display.brightness));
+}
+
 void commitFrame() {
-  lamp::output::show(
-      g_frameBuffer,
-      g_power.dimmed(lamp::settings::normalizeBrightness(g_settings.display.brightness)));
+  lamp::output::show(g_frameBuffer, shownBrightness());
 }
 
 // Writing a firmware image keeps the loop busy for up to a minute.
@@ -379,12 +384,36 @@ void seedFactoryPresets() {
   }
 }
 
-void refreshSensorState() {
-  if (lamp::config::kHasAmbientSensor) {
-    g_sensorState = g_sensorRuntimeService.refresh(g_sensorState, g_sensorSource);
-  } else {
+lamp::sensors::Air airInside() {
+  lamp::sensors::Air inside;
+  inside.temperatureC = g_sensorState.temperatureC;
+  inside.humidityPercent = g_sensorState.humidityPercent;
+  return inside;
+}
+
+void takeWarmthOff() {
+  g_roomAir = lamp::sensors::airInRoom(airInside(),
+                                       g_settings.thermometer.degreesPerWatt * g_warmth.watts());
+}
+
+void refreshSensorState(uint32_t elapsedMs) {
+  if (!lamp::config::kHasAmbientSensor) {
     g_sensorState.statusLine = "Sensor: not fitted";
+    return;
   }
+  g_sensorState = g_sensorRuntimeService.refresh(g_sensorState, g_sensorSource);
+  // The picture of one moment in five seconds: over twenty minutes that is enough.
+  g_warmth.add(lamp::sensors::wattsOf(g_frameBuffer, shownBrightness()), elapsedMs);
+  takeWarmthOff();
+}
+
+lamp::web::ThermometerReading readThermometer() {
+  lamp::web::ThermometerReading reading;
+  reading.available = g_sensorState.available;
+  reading.inside = airInside();
+  reading.room = g_roomAir;
+  reading.watts = g_warmth.watts();
+  return reading;
 }
 
 void printClockState() {
@@ -469,8 +498,9 @@ lamp::web::StatusSnapshot buildStatusSnapshot() {
   snapshot.currentTime = g_clock.text();
   snapshot.sensorStatus = g_sensorState.statusLine;
   snapshot.sensorAvailable = g_sensorState.available;
-  snapshot.temperatureC = g_sensorState.temperatureC;
-  snapshot.humidityPercent = g_sensorState.humidityPercent;
+  snapshot.temperatureC = g_roomAir.temperatureC;
+  snapshot.temperatureOffsetC = g_roomAir.temperatureC - g_sensorState.temperatureC;
+  snapshot.humidityPercent = g_roomAir.humidityPercent;
   if (const lamp::effects::IEffect* effect = g_effectRegistry.active()) {
     snapshot.activeEffect = effect->name();
   }
@@ -535,6 +565,7 @@ void saveAndApplySettings(const lamp::settings::AppSettings& settings) {
     Serial.println("settings: save skipped because NVS backend is unavailable");
   }
   g_clock.setTimezone(g_settings.clock.timezone);
+  takeWarmthOff();
 }
 
 void requestNetworkChange() {
@@ -735,6 +766,7 @@ void connectWebServer() {
   g_webServer.setNetworkSavedCallback(requestNetworkChange);
   g_webServer.setFrameProvider(captureLogicalFrame);
   g_webServer.setPowerCallbacks(buildPowerStatus, applyPowerRequest);
+  g_webServer.setThermometerCallback(readThermometer);
   g_firmwareWriter.setProgressCallback(showUpdateProgress);
   g_webServer.setUpdateCallbacks(checkForFirmwareUpdates, installFirmwareUpdate);
   g_webServer.setFirmwareUpload(&g_firmwareUpload, []() { g_restartRequested = true; });
@@ -777,7 +809,8 @@ void setup() {
   }
   g_bootHealth = lamp::update::BootHealth(onProbation);
   connectWebServer();
-  refreshSensorState();  // Starts the first measurement; the loop picks it up at once.
+  g_warmth = lamp::sensors::Warmth(esp_reset_reason() != ESP_RST_POWERON);
+  refreshSensorState(0);  // Starts the first measurement; the loop picks it up at once.
   g_lastSensorRefreshMs = millis() - lamp::config::kSensorRefreshIntervalMs +
                           lamp::sensors::Aht30Source::kMeasuringMs;
   g_wifi.configure(g_settings.network, millis());
@@ -815,8 +848,8 @@ void loop() {
   noticeGuest(now);
   receiveStream(now);
   if (lamp::config::kHasAmbientSensor && now - g_lastSensorRefreshMs >= lamp::config::kSensorRefreshIntervalMs) {
+    refreshSensorState(now - g_lastSensorRefreshMs);
     g_lastSensorRefreshMs = now;
-    refreshSensorState();
   }
 #if APP_IS_DEV
   if (now - g_lastHeartbeatMs >= 5000UL) {

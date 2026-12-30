@@ -276,6 +276,39 @@ function reportClock(state) {
   };
 }
 
+// The lamp warms its own sensor.
+const insideWarmerBy = 14;
+
+function toHundredths(value) {
+  return Math.round(value * 100) / 100;
+}
+
+// What the page is shown is what the lamp shows; the refusals are those of src/web/ThermometerJson.cpp.
+function setThermometer(status, actualC) {
+  const actual = Number(actualC || "none");
+  if (!(actual >= -30 && actual <= 60)) {
+    return "invalid-temperature";
+  }
+  if (status.temperatureC === null) {
+    return "no-sensor";
+  }
+  const { rawC } = reportThermometer(status);
+  if (rawC - actual > 50 || rawC - actual < -7) {
+    return "too-far";
+  }
+  Object.assign(status, { temperatureC: actual, sensorC: rawC });
+  return "";
+}
+
+function reportThermometer({ temperatureC, humidityPercent, sensorC }) {
+  if (temperatureC === null) {
+    return { temperatureC, humidityPercent, rawC: null, rawHumidityPercent: null, offsetC: null };
+  }
+  const rawC = sensorC ?? toHundredths(temperatureC + insideWarmerBy);
+  const rawHumidityPercent = toHundredths(humidityPercent * 0.45);
+  return { temperatureC, humidityPercent, rawC, rawHumidityPercent, offsetC: toHundredths(temperatureC - rawC) };
+}
+
 function createMockState(scenarioId) {
   const presets = [
     makePreset("upside-down", "Изнанка", snippetSources["upside-down"], ["dark", "atmospheric"]),
@@ -722,6 +755,18 @@ export async function handleApi(req, res) {
 
     state.timeSettings.timezone = timezone;
     sendJson(res, 200, { timezone });
+    return true;
+  }
+
+  if (pathname === "/api/settings/sensor" && (method === "GET" || method === "POST")) {
+    if (method === "POST") {
+      const error = setThermometer(state.status, parseRequestBody(await readBody(req)).actualC);
+      if (error) {
+        sendJson(res, 400, { error });
+        return true;
+      }
+    }
+    sendJson(res, 200, reportThermometer(state.status));
     return true;
   }
 
